@@ -11,11 +11,12 @@ This document describes how the LIMS system protects scientific data integrity, 
 3. [Data Persistence & Storage](#data-persistence--storage)
 4. [Offline Security: Temporary Pass Mechanism](#offline-security-temporary-pass-mechanism)
 5. [Data Conflict Resolution: Atomic Records & Versioning](#data-conflict-resolution-atomic-records--versioning)
-6. [Lightweight Local Persistence: The Data Safety Net](#lightweight-local-persistence-the-data-safety-net)
-7. [Accountability Boundary: Sync Audit Log](#accountability-boundary-sync-audit-log)
-8. [Planned Enhancements for Production](#planned-enhancements-for-production)
-9. [Regulatory Alignment](#regulatory-alignment)
-10. [Risk Matrix](#risk-matrix)
+6. [Phase 3.0: Input Claim Lock (Pessimistic UI Layer)](#phase-30-input-claim-lock-pessimistic-ui-layer)
+7. [Lightweight Local Persistence: The Data Safety Net](#lightweight-local-persistence-the-data-safety-net)
+8. [Accountability Boundary: Sync Audit Log](#accountability-boundary-sync-audit-log)
+9. [Planned Enhancements for Production](#planned-enhancements-for-production)
+10. [Regulatory Alignment](#regulatory-alignment)
+11. [Risk Matrix](#risk-matrix)
 
 ---
 
@@ -243,6 +244,102 @@ CREATE TABLE conflict_resolution (
     resolved_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 ```
+
+---
+
+## Phase 3.0: Input Claim Lock (Pessimistic UI Layer)
+
+**Challenge:** The atomic-record + versioning model above is *correct* — no data is ever lost — but it is *reactive*. Two technicians can each spend ten minutes typing 62 ICP values into the same PENDING test, and only at submit time does the system tell one of them "your work is now in the CONFLICT queue." That is a poor experience even though the data is safe.
+
+**Solution:** Add a UI-layer mitigation that *prevents most concurrent edits from happening in the first place*. When a technician opens the result-entry dialog for a test, the test row is claimed for them; any second technician who tries to open the same dialog is shown "James Wilson is editing this — expires at 14:23." The append-only conflict path remains, but is now reserved for the genuinely unavoidable cases (offline → reconnect, expired lock, etc.).
+
+This is the **first** of four defensive layers; the others are documented elsewhere in this file:
+
+1. **Phase 3.0 — Input claim lock** (this section): pessimistic UI hint, ~99% of in-person collisions handled here.
+2. **Phase 3.2 — Realtime broadcast**: pushes the claim status to other open sessions so the "Locked by X" indicator appears live, not just on next click.
+3. **Phase 3.1 — Optimistic concurrency**: version column + 409 on stale write, catches the case where Phase 3.0's lock expired or was bypassed.
+4. **Phase 3.3 — Conflict queue**: append-only fallback for the offline → reconnect case where no layer above could fire.
+
+### Design Overview
+
+The claim is **scoped to the test row** (one in-flight result-entry session per test). It is NOT scoped to the result row, because results don't exist yet at the moment of claim — the user is about to create them.
+
+```
+User clicks "Input" on a PENDING test
+              │
+              ▼
+   ┌──────────────────────┐
+   │ ATOMIC CLAIM ATTEMPT │   UPDATE test
+   │  (server-side)        │   SET claimed_by = me, claimed_at = now()
+   │                       │   WHERE id = ?
+   │                       │     AND (claimed_by IS NULL
+   │                       │          OR claimed_by = me
+   │                       │          OR claimed_at < now() - TTL)
+   └──────┬────────────────┘
+          │
+   ┌──────┴───────────┐
+   │                  │
+0 rows affected   1 row affected
+   │                  │
+   ▼                  ▼
+"Locked by X        Dialog opens.
+ — expires HH:MM"   setInterval starts.
+   │                Heartbeat fires
+   │                every HEARTBEAT_MS.
+   │                  │
+   │                  ▼
+   │           User submits / cancels /
+   │           closes tab (beforeunload):
+   │              UPDATE test
+   │              SET claimed_by = NULL,
+   │                  claimed_at = NULL
+   │              WHERE id = ? AND claimed_by = me
+   ▼
+Show countdown.
+Optional: "Ask James to release" sends a notification.
+```
+
+### Schema Additions
+
+```sql
+ALTER TABLE test ADD COLUMN claimed_by VARCHAR(36) REFERENCES users(id);
+ALTER TABLE test ADD COLUMN claimed_at TIMESTAMP;
+
+CREATE INDEX idx_test_claim ON test(claimed_by, claimed_at);
+```
+
+Two columns, one index. The index supports the "find stale locks" cleanup query if the app ever wants to surface them.
+
+### Parameters
+
+| Parameter | Value | Rationale |
+|---|---|---|
+| `TTL` | **3 minutes** | Long enough that a brief distraction (phone call, hallway question) does not lose the claim. Short enough that a crashed browser frees the lock quickly. |
+| `HEARTBEAT_MS` | **30 seconds** | While the dialog is open, the client `UPDATE test SET claimed_at = now() WHERE id = ? AND claimed_by = me`. With TTL = 3 min, a session can drop 5 heartbeats in a row before another user can preempt — generous. |
+| Network cost | ~6,000 requests / month for ~10 sessions/day × 10 min/session | Well under Supabase free-tier 100K function-invocations / month. |
+| Release on close | **immediate** | `beforeunload` fires a synchronous `navigator.sendBeacon()` clearing the claim, so other users do not have to wait for TTL when the prior user just closes the tab. |
+| Self re-acquire | **silent** | If `claimed_by = me` already, the claim UPDATE simply refreshes `claimed_at`; the UI shows no warning. This handles the user reopening the dialog after an accidental close, or a second tab on the same machine. |
+
+### Edge Cases
+
+| Scenario | Behaviour |
+|---|---|
+| User A claims, network blip 20s, recovers | Heartbeats resume; `claimed_at` is fresh; no UI change. |
+| User A claims, leaves laptop open all day idle | Heartbeats keep refreshing as long as dialog is open. Acceptable for a single-tenant lab; if it becomes a problem, add an "idle for N minutes" detector that closes the dialog. |
+| User A claims, browser crashes | No more heartbeats. After `TTL` (3 min) elapses, the row is preemptible by anyone. |
+| User B tries to open while A holds the claim | Atomic UPDATE returns 0 rows. Dialog does not open; B sees "Locked by Sarah Chen until 14:23 (refreshes every 30s)" with a "Notify Sarah" button that sends an in-app notification. |
+| User A in lab, User B offline elsewhere | B never had a chance to claim (no network). B writes locally, then reconnects. Phase 3.3 conflict queue catches it. **Locking is a UI courtesy, not a correctness guarantee** — append-only handles the rest. |
+| Admin override | A SUPER_ADMIN can force-clear the claim with a confirmation dialog. The override is itself logged into `audit_log` with the original `claimed_by` user and the override reason; this is a safety-net escape valve and must be visible after the fact. |
+
+### What Phase 3.0 Does NOT Solve
+
+This layer is intentionally optimistic-friendly. It does *not* try to solve:
+
+- **The offline-reconnect race.** A user without a network connection cannot grab the lock, period. They write locally and the conflict queue (Phase 3.3) resolves at sync time.
+- **Long-lived disagreement.** If A and B both submit different values within the same test row over the course of weeks (e.g., a re-test), that is intentional dual data, not a conflict — both rows exist by design.
+- **Authorship security.** The `claimed_by` field is whatever the localStorage user.id is until Phase 2.3 introduces real `auth.uid()`. Before then the lock is a coordination tool, not a security primitive.
+
+Phase 3.0 buys the project a clean, predictable in-person workflow where two technicians can never accidentally double-enter the same result. The correctness story is still owned by Phases 3.1 + 3.3.
 
 ---
 
