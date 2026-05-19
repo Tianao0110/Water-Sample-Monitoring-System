@@ -211,8 +211,32 @@ ON CONFLICT (id) DO NOTHING;
 
 COMMIT;
 
+-- ============================================================
 -- Sanity check (uncomment to verify counts after running):
+-- ============================================================
 -- SELECT 'users' AS table_name, COUNT(*) FROM users
 -- UNION ALL SELECT 'analytical_method', COUNT(*) FROM analytical_method
 -- UNION ALL SELECT 'method_parameter', COUNT(*) FROM method_parameter;
 -- Expected: 3, 8, 152
+
+-- ============================================================
+-- RLS — disabled for the Phase 2.2 demo (anon key is the only client).
+-- This MUST be re-enabled with proper policies in Phase 2.3 once we
+-- switch login to supabase.auth.signInWithPassword(). Until then, the
+-- anon key is essentially a master key — fine for a single-tenant
+-- demo deployment, NOT fine for any real lab data.
+--
+-- Re-enable later with:
+--   ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+--   CREATE POLICY "authenticated_read" ON users FOR SELECT TO authenticated USING (true);
+--   ... per table, per action
+-- ============================================================
+ALTER TABLE users             DISABLE ROW LEVEL SECURITY;
+ALTER TABLE coc               DISABLE ROW LEVEL SECURITY;
+ALTER TABLE sample            DISABLE ROW LEVEL SECURITY;
+ALTER TABLE analytical_method DISABLE ROW LEVEL SECURITY;
+ALTER TABLE method_parameter  DISABLE ROW LEVEL SECURITY;
+ALTER TABLE test              DISABLE ROW LEVEL SECURITY;
+ALTER TABLE result            DISABLE ROW LEVEL SECURITY;
+ALTER TABLE audit_log         DISABLE ROW LEVEL SECURITY;
+ALTER TABLE notification      DISABLE ROW LEVEL SECURITY;

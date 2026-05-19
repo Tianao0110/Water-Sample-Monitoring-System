@@ -22,7 +22,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
-import { listUsers, listMethods, listMethodParams } from "@/api";
+import { listUsers, listMethods, listMethodParams, syncMethods, syncMethodParams } from "@/api";
 import { isSupabaseConfigured } from "@/lib/supabase";
 
 /* ================================================================
@@ -554,7 +554,18 @@ export default function App(){
 
       {/* Methods — SUPER_ADMIN: full CRUD, ADMIN: read-only */}
       {user.role!=="STAFF"&&<TabsContent className="lims-fadein" value="methods"><MethodsPg methods={methods} methodParams={methodParams} me={user} tests={tests}
-        onUpdate={(updMethods,updParams,diffMsg)=>{setMethods(updMethods);setMethodParams(updParams);log("UPDATE","method",gid(),"",diffMsg);addNotif("framework","Method Updated",diffMsg,null,"methods");notify("Method updated")}}/></TabsContent>}
+        onUpdate={async(updMethods,updParams,diffMsg)=>{
+          // Pessimistic write: try Supabase first; if it fails, leave local state untouched
+          // so the user sees an error instead of a silent rollback on next refresh.
+          if(isSupabaseConfigured){
+            try{await syncMethods(updMethods);await syncMethodParams(updParams);}
+            catch(err){console.error("[lims] method sync failed:",err);notify("Cloud save failed — changes not applied","err");return;}
+          }
+          setMethods(updMethods);setMethodParams(updParams);
+          log("UPDATE","method",gid(),"",diffMsg);
+          addNotif("framework","Method Updated",diffMsg,null,"methods");
+          notify("Method updated");
+        }}/></TabsContent>}
 
       {user.role!=="STAFF"&&<TabsContent className="lims-fadein" value="user"><UserPg users={users} me={user}
         onCreate={u=>{setUsers(p=>[...p,u]);log("INSERT","user",u.id,"",u.email);notify("User created")}}
