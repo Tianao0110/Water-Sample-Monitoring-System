@@ -41,3 +41,42 @@ export async function listUsers(): Promise<User[]> {
   if (error) throw error;
   return (data as UserRow[] | null ?? []).map(fromRow);
 }
+
+// Write side — translate camelCase back to snake_case row shape.
+function toRow(u: User): UserRow {
+  return {
+    id: u.id,
+    email: u.email,
+    first_name: u.firstName,
+    last_name: u.lastName,
+    pwd_hash: u.pwdHash,
+    role: u.role,
+    is_active: u.isActive ?? true,
+    created_at: u.createdAt,
+  };
+}
+
+// Insert a brand-new user. Caller has already minted the id via gid().
+export async function createUser(u: User): Promise<void> {
+  const { error } = await supabase.from('users').insert(toRow(u));
+  if (error) throw error;
+}
+
+// Patch a subset of fields on an existing user. Used by role changes,
+// profile edits (name/email), and deactivation. Only the supplied
+// camelCase fields are translated and sent; absent fields stay as-is.
+export async function updateUser(
+  userId: string,
+  patch: Partial<Omit<User, 'id' | 'createdAt'>>,
+): Promise<void> {
+  const row: Record<string, unknown> = {};
+  if (patch.email !== undefined) row.email = patch.email;
+  if (patch.firstName !== undefined) row.first_name = patch.firstName;
+  if (patch.lastName !== undefined) row.last_name = patch.lastName;
+  if (patch.role !== undefined) row.role = patch.role;
+  if (patch.pwdHash !== undefined) row.pwd_hash = patch.pwdHash;
+  if (patch.isActive !== undefined) row.is_active = patch.isActive;
+  if (Object.keys(row).length === 0) return;
+  const { error } = await supabase.from('users').update(row).eq('id', userId);
+  if (error) throw error;
+}

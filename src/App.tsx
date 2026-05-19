@@ -22,7 +22,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
-import { listUsers, listMethods, listMethodParams, syncMethods, syncMethodParams } from "@/api";
+import { listUsers, listMethods, listMethodParams, syncMethods, syncMethodParams, createUser, updateUser } from "@/api";
 import { isSupabaseConfigured } from "@/lib/supabase";
 
 /* ================================================================
@@ -575,10 +575,24 @@ export default function App(){
         }}/></TabsContent>}
 
       {user.role!=="STAFF"&&<TabsContent className="lims-fadein" value="user"><UserPg users={users} me={user}
-        onCreate={u=>{setUsers(p=>[...p,u]);log("INSERT","user",u.id,"",u.email);notify("User created")}}
-        onRole={(uid,or,nr)=>{setUsers(p=>p.map(u=>u.id===uid?{...u,role:nr as User["role"]}:u));log("UPDATE","user",uid,"role="+or,"role="+nr);notify("Role updated")}}
-        onEditUser={(uid,upd)=>{const old=users.find(u=>u.id===uid);setUsers(p=>p.map(u=>u.id===uid?{...u,...upd}:u));log("UPDATE","user",uid,`${old?.firstName} ${old?.lastName} <${old?.email}>`,`${upd.firstName||old?.firstName} ${upd.lastName||old?.lastName} <${upd.email||old?.email}>`);notify("User updated")}}
-        onDeactivate={(uid)=>{const old=users.find(u=>u.id===uid);setUsers(p=>p.map(u=>u.id===uid?{...u,isActive:false}:u));log("UPDATE","user",uid,"active","deactivated");notify(`${old?.firstName} ${old?.lastName} deactivated`)}}
+        onCreate={async u=>{
+          if(isSupabaseConfigured){try{await createUser(u);}catch(err){console.error("[lims] createUser failed:",err);notify("Cloud save failed — user not created","err");return;}}
+          setUsers(p=>[...p,u]);log("INSERT","user",u.id,"",u.email);notify("User created");
+        }}
+        onRole={async(uid,or,nr)=>{
+          if(isSupabaseConfigured){try{await updateUser(uid,{role:nr as User["role"]});}catch(err){console.error("[lims] updateUser(role) failed:",err);notify("Cloud save failed — role not changed","err");return;}}
+          setUsers(p=>p.map(u=>u.id===uid?{...u,role:nr as User["role"]}:u));log("UPDATE","user",uid,"role="+or,"role="+nr);notify("Role updated");
+        }}
+        onEditUser={async(uid,upd)=>{
+          const old=users.find(u=>u.id===uid);
+          if(isSupabaseConfigured){try{await updateUser(uid,upd);}catch(err){console.error("[lims] updateUser failed:",err);notify("Cloud save failed — user not updated","err");return;}}
+          setUsers(p=>p.map(u=>u.id===uid?{...u,...upd}:u));log("UPDATE","user",uid,`${old?.firstName} ${old?.lastName} <${old?.email}>`,`${upd.firstName||old?.firstName} ${upd.lastName||old?.lastName} <${upd.email||old?.email}>`);notify("User updated");
+        }}
+        onDeactivate={async(uid)=>{
+          const old=users.find(u=>u.id===uid);
+          if(isSupabaseConfigured){try{await updateUser(uid,{isActive:false});}catch(err){console.error("[lims] updateUser(deactivate) failed:",err);notify("Cloud save failed — user not deactivated","err");return;}}
+          setUsers(p=>p.map(u=>u.id===uid?{...u,isActive:false}:u));log("UPDATE","user",uid,"active","deactivated");notify(`${old?.firstName} ${old?.lastName} deactivated`);
+        }}
         onResetSystem={()=>{
           const me2={...user,isActive:true};
           setUsers([me2]);setCocs([]);setSamples([]);setTests([]);setResults([]);setAudit([]);setNotifs([]);setMethods(SEED_METHODS);setMethodParams(SEED_METHOD_PARAMS);
