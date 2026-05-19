@@ -25,6 +25,14 @@ function fromRow(r: UserRow): User {
   };
 }
 
+// TODO(phase 2.3): listUsers currently returns pwd_hash because the
+// localStorage-era login (LoginPg in App.tsx) compares the typed password
+// against this field client-side. With the anon key shipped in the bundle
+// and RLS disabled on users, this leaks the plaintext seed passwords to
+// anyone who opens DevTools — a serious risk once we have real users.
+// Phase 2.3 replaces this login with supabase.auth.signInWithPassword(),
+// at which point pwd_hash can (and should) be dropped from the SELECT,
+// and ideally from the schema entirely. See PR review #6.
 export async function listUsers(): Promise<User[]> {
   const { data, error } = await supabase
     .from('users')

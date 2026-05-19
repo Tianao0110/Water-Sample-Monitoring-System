@@ -557,8 +557,15 @@ export default function App(){
         onUpdate={async(updMethods,updParams,diffMsg)=>{
           // Pessimistic write: try Supabase first; if it fails, leave local state untouched
           // so the user sees an error instead of a silent rollback on next refresh.
+          // Pass current state so syncMethods/syncMethodParams can diff new-vs-existing
+          // and avoid (a) re-sending immutable columns on existing rows and (b) bulk
+          // upserting unchanged rows — see PR review #4 / #5.
+          // TODO(phase 3.1): These two awaits are not atomic — if syncMethodParams fails
+          // after syncMethods succeeded, the DB has a bumped method.version with no
+          // params for it. Acceptable for the single-admin demo; a Postgres RPC wrapper
+          // is the proper fix and lands with the optimistic-concurrency work.
           if(isSupabaseConfigured){
-            try{await syncMethods(updMethods);await syncMethodParams(updParams);}
+            try{await syncMethods(updMethods,methods);await syncMethodParams(updParams,methodParams);}
             catch(err){console.error("[lims] method sync failed:",err);notify("Cloud save failed — changes not applied","err");return;}
           }
           setMethods(updMethods);setMethodParams(updParams);

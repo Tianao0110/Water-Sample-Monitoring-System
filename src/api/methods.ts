@@ -96,24 +96,85 @@ function paramToRow(p: MethodParam): MethodParamRow {
   };
 }
 
-// Upsert all method rows. New rows insert; existing rows (by id) update.
-// Used by MethodsPg's "save edits" / "archive" / "create new method" flows.
-// Old versions are never deleted — versioning is the editing model.
-export async function syncMethods(methods: AnalyticalMethod[]): Promise<void> {
+// ----- Method sync ---------------------------------------------------------
+//
+// MethodsPg gives us the FULL new methods array on every save. We diff it
+// against the caller-supplied current array so we can:
+//   - INSERT only brand-new rows (with all fields including created_by /
+//     created_at sourced from the client; the DB also has CURRENT_TIMESTAMP
+//     defaults so missing values fall back sanely).
+//   - UPDATE existing rows with ONLY the mutable columns. created_by /
+//     created_at are never re-sent on update, so a stale client can't
+//     overwrite the authorship snapshot of an existing method. This
+//     mitigates PR review #4 (forgeable immutable fields).
+//
+// Note on versioning: MethodsPg edits a method by bumping the `version`
+// integer on the SAME analytical_method row (id stays the same). Historical
+// state is preserved by the matching method_parameter rows — each version
+// has its own param ids, and old params are never deleted. So this function
+// updating analytical_method in place is correct; immutability lives in
+// method_parameter.
+//
+// TODO(phase 3.1): The combined methods + params write is NOT atomic — if
+//   syncMethods succeeds but syncMethodParams fails (rare, but possible on
+//   a flaky network), the DB ends up with a bumped method.version that has
+//   no matching params for that version. Phase 3.1 will wrap both writes in
+//   a single Postgres RPC function for transactional safety, alongside the
+//   version-column optimistic-concurrency work.
+export async function syncMethods(
+  methods: AnalyticalMethod[],
+  current: AnalyticalMethod[],
+): Promise<void> {
   if (methods.length === 0) return;
-  const { error } = await supabase
-    .from('analytical_method')
-    .upsert(methods.map(methodToRow));
-  if (error) throw error;
+  const currentIds = new Set(current.map(m => m.id));
+  const inserts = methods.filter(m => !currentIds.has(m.id));
+  const updates = methods.filter(m => currentIds.has(m.id));
+
+  if (inserts.length) {
+    const { error } = await supabase
+      .from('analytical_method')
+      .insert(inserts.map(methodToRow));
+    if (error) throw error;
+  }
+
+  // Only send the mutable columns on update. created_by/created_at stay.
+  for (const m of updates) {
+    const { error } = await supabase
+      .from('analytical_method')
+      .update({
+        name: m.name,
+        description: m.description || null,
+        version: m.version,
+        is_archived: m.isArchived,
+        updated_at: m.updatedAt,
+      })
+      .eq('id', m.id);
+    if (error) throw error;
+  }
 }
 
-// Upsert all method_parameter rows. Same pattern as syncMethods.
-// When MethodsPg saves a new version it appends new rows with new IDs;
-// previous versions' rows stay intact so old tests keep their snapshots.
-export async function syncMethodParams(params: MethodParam[]): Promise<void> {
-  if (params.length === 0) return;
+// method_parameter is append-only by design: a method edit produces new
+// rows with new gid()s for the new version. Existing rows for older
+// versions are NEVER modified (that's how snapshots are preserved). So
+// this function only INSERTs rows whose ids the caller hasn't seen yet.
+// This both avoids the wasted write traffic of re-upserting hundreds of
+// unchanged rows AND eliminates the "stale client clobbers a row it
+// didn't change" hazard flagged in PR review #5.
+//
+// TODO(phase 3.1): Even with insert-only writes, the broader lost-update
+//   class of bugs still applies to method_parameter once schemas evolve
+//   (e.g. if guideline editing ever changes existing rows in place).
+//   Phase 3.1's version-column optimistic-concurrency design will be the
+//   general fix.
+export async function syncMethodParams(
+  params: MethodParam[],
+  current: MethodParam[],
+): Promise<void> {
+  const currentIds = new Set(current.map(p => p.id));
+  const inserts = params.filter(p => !currentIds.has(p.id));
+  if (inserts.length === 0) return;
   const { error } = await supabase
     .from('method_parameter')
-    .upsert(params.map(paramToRow));
+    .insert(inserts.map(paramToRow));
   if (error) throw error;
 }

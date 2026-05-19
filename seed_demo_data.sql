@@ -220,23 +220,28 @@ COMMIT;
 -- Expected: 3, 8, 152
 
 -- ============================================================
--- RLS — disabled for the Phase 2.2 demo (anon key is the only client).
--- This MUST be re-enabled with proper policies in Phase 2.3 once we
--- switch login to supabase.auth.signInWithPassword(). Until then, the
--- anon key is essentially a master key — fine for a single-tenant
--- demo deployment, NOT fine for any real lab data.
+-- RLS — narrowly disabled for the Phase 2.2 demo (anon key only).
+-- Only the tables actually touched by the current Supabase integration
+-- are unlocked. The other 6 tables (coc/sample/test/result/audit_log/
+-- notification) keep RLS enabled because they are still localStorage-
+-- only at this point in the migration; opening them now broadens the
+-- blast radius without giving the app any new capability.
 --
--- Re-enable later with:
+-- Each follow-up phase (2.2f.B onward) extends this list one table at
+-- a time as that table starts getting read/written from the browser.
+--
+-- This entire block MUST be replaced with real role-based policies in
+-- Phase 2.3 once supabase.auth.signInWithPassword() supplies an
+-- authenticated identity. Until then, the anon key is essentially a
+-- master key on the listed tables — acceptable for a single-tenant
+-- demo, NOT acceptable for real lab data.
+--
+-- Re-enable later with (sketch):
 --   ALTER TABLE users ENABLE ROW LEVEL SECURITY;
---   CREATE POLICY "authenticated_read" ON users FOR SELECT TO authenticated USING (true);
+--   CREATE POLICY "authenticated_read" ON users
+--     FOR SELECT TO authenticated USING (true);
 --   ... per table, per action
 -- ============================================================
 ALTER TABLE users             DISABLE ROW LEVEL SECURITY;
-ALTER TABLE coc               DISABLE ROW LEVEL SECURITY;
-ALTER TABLE sample            DISABLE ROW LEVEL SECURITY;
 ALTER TABLE analytical_method DISABLE ROW LEVEL SECURITY;
 ALTER TABLE method_parameter  DISABLE ROW LEVEL SECURITY;
-ALTER TABLE test              DISABLE ROW LEVEL SECURITY;
-ALTER TABLE result            DISABLE ROW LEVEL SECURITY;
-ALTER TABLE audit_log         DISABLE ROW LEVEL SECURITY;
-ALTER TABLE notification      DISABLE ROW LEVEL SECURITY;
