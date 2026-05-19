@@ -220,15 +220,21 @@ COMMIT;
 -- Expected: 3, 8, 152
 
 -- ============================================================
--- RLS — narrowly disabled for the Phase 2.2 demo (anon key only).
--- Only the tables actually touched by the current Supabase integration
--- are unlocked. The other 6 tables (coc/sample/test/result/audit_log/
--- notification) keep RLS enabled because they are still localStorage-
--- only at this point in the migration; opening them now broadens the
--- blast radius without giving the app any new capability.
---
--- Each follow-up phase (2.2f.B onward) extends this list one table at
--- a time as that table starts getting read/written from the browser.
+-- Phase 2.2f.B2 schema migrations (idempotent — safe to re-run).
+-- These columns exist in App.tsx's Sample / TestR interfaces but were
+-- commented out in the original lims_schema.sql. Adding them here so
+-- the browser writes don't fail on missing columns once cocs/samples/
+-- tests start syncing to Supabase.
+-- ============================================================
+ALTER TABLE sample ADD COLUMN IF NOT EXISTS initial_amount DECIMAL(10,2);
+ALTER TABLE sample ADD COLUMN IF NOT EXISTS amount_unit    VARCHAR(10) DEFAULT 'mL';
+ALTER TABLE test   ADD COLUMN IF NOT EXISTS amount_used    DECIMAL(10,2);
+
+-- ============================================================
+-- RLS — narrowly disabled per phase (anon key only, single-tenant demo).
+-- Each follow-up phase extends this list one table at a time as it gets
+-- wired. The other 3 tables (result, audit_log, notification) keep RLS
+-- enabled until Phase 2.2f.B3 / B4 actually start reading/writing them.
 --
 -- This entire block MUST be replaced with real role-based policies in
 -- Phase 2.3 once supabase.auth.signInWithPassword() supplies an
@@ -242,6 +248,11 @@ COMMIT;
 --     FOR SELECT TO authenticated USING (true);
 --   ... per table, per action
 -- ============================================================
+-- Phase 2.2 (read + methods write):
 ALTER TABLE users             DISABLE ROW LEVEL SECURITY;
 ALTER TABLE analytical_method DISABLE ROW LEVEL SECURITY;
 ALTER TABLE method_parameter  DISABLE ROW LEVEL SECURITY;
+-- Phase 2.2f.B2 (COC / sample / test write):
+ALTER TABLE coc               DISABLE ROW LEVEL SECURITY;
+ALTER TABLE sample            DISABLE ROW LEVEL SECURITY;
+ALTER TABLE test              DISABLE ROW LEVEL SECURITY;

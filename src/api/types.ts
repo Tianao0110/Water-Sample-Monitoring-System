@@ -37,3 +37,46 @@ export interface MethodParam {
   guidelineOp?: string;
   sortOrder: number;
 }
+
+export type CocStatus = 'IN_PROGRESS' | 'UNDER_REVIEW' | 'FINAL';
+
+export interface COC {
+  id: string;
+  cocNumber: string;
+  projectName: string;
+  reportToName: string;
+  reportToEmail: string;
+  cocDate: string;
+  specialInstructions: string;
+  createdBy: string;
+  createdAt: string;
+  cocStatus: CocStatus;
+}
+
+export interface Sample {
+  id: string;
+  cocId: string;
+  sampleId: string;
+  samplingPoint: string;
+  matrix: string;
+  sampledTime: string;
+  initialAmount?: number;
+  amountUnit?: string;
+}
+
+export type TestStatus = 'PENDING' | 'COMPLETED' | 'VOIDED';
+
+export interface TestR {
+  id: string;
+  sampleId: string;
+  testType: string;
+  status: TestStatus;
+  methodId?: string;
+  methodNameSnapshot?: string;
+  methodVersionSnapshot?: number;
+  createdAt?: string;
+  voidedBy?: string;
+  voidedAt?: string;
+  voidReason?: string;
+  amountUsed?: number;
+}

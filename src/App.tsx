@@ -22,7 +22,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
-import { listUsers, listMethods, listMethodParams, syncMethods, syncMethodParams, createUser, updateUser } from "@/api";
+import {
+  listUsers, listMethods, listMethodParams, syncMethods, syncMethodParams, createUser, updateUser,
+  listCocs, createCoc, updateCoc,
+  listSamples, insertSamples, updateSampleAmount,
+  listTests, insertTests, updateTest, deleteTest,
+} from "@/api";
 import { isSupabaseConfigured } from "@/lib/supabase";
 
 /* ================================================================
@@ -387,21 +392,41 @@ export default function App(){
     const timer=setTimeout(()=>saveLS({users,cocs,samples,tests,results,audit,notifs,methods,methodParams,dark}),300);
     return()=>clearTimeout(timer);
   },[users,cocs,samples,tests,results,audit,notifs,methods,methodParams,dark]);
-  // Hydrate users + methods + method params from Supabase on mount.
-  // Only overrides local state when Supabase returns rows, so an
-  // unconfigured or empty backend leaves the localStorage seed intact.
-  // (COC/sample/test/result/audit/notif still come from localStorage —
-  // those tables will migrate in Phase 2.2f.)
+  // Hydrate from Supabase on mount.
+  //
+  // Uses Promise.allSettled so a single table being temporarily unavailable
+  // (network blip, RLS misconfig, etc.) still lets the rest hydrate —
+  // partial Supabase data is better than total fallback to seed.
+  //
+  // Two override policies:
+  //   1. Foundational tables (users, methods, method_parameters): only
+  //      override local state when Supabase returned non-empty rows. An
+  //      unconfigured or empty backend therefore leaves the in-file SEED_*
+  //      arrays / localStorage cache intact, so the app still demos.
+  //   2. Business tables (coc, sample, test): Supabase is the source of
+  //      truth — override unconditionally on success even when empty. This
+  //      wipes the SC/SS/STT localStorage-era seed COCs that aren't real
+  //      Supabase rows; any subsequent edit attempt against them would
+  //      silently 0-row UPDATE the cloud anyway.
+  //
+  // (Result/audit/notification are still localStorage-only — they migrate
+  // in Phase 2.2f.B3 and B4.)
   useEffect(()=>{
     if(!isSupabaseConfigured){console.warn("[lims] Supabase not configured — running in localStorage-only mode");return;}
     (async()=>{
-      try{
-        const[u,m,mp]=await Promise.all([listUsers(),listMethods(),listMethodParams()]);
-        if(u.length)setUsers(u);
-        if(m.length)setMethods(m);
-        if(mp.length)setMethodParams(mp);
-        console.info(`[lims] hydrated from Supabase: ${u.length} users, ${m.length} methods, ${mp.length} params`);
-      }catch(err){console.error("[lims] Supabase hydration failed — staying on localStorage:",err);}
+      const[uRes,mRes,mpRes,cRes,sRes,tRes]=await Promise.allSettled([
+        listUsers(),listMethods(),listMethodParams(),listCocs(),listSamples(),listTests(),
+      ]);
+      if(uRes.status==="fulfilled"&&uRes.value.length)setUsers(uRes.value);
+      if(mRes.status==="fulfilled"&&mRes.value.length)setMethods(mRes.value);
+      if(mpRes.status==="fulfilled"&&mpRes.value.length)setMethodParams(mpRes.value);
+      if(cRes.status==="fulfilled")setCocs(cRes.value);
+      if(sRes.status==="fulfilled")setSamples(sRes.value);
+      if(tRes.status==="fulfilled")setTests(tRes.value);
+      const failed=[uRes,mRes,mpRes,cRes,sRes,tRes].filter(r=>r.status==="rejected") as PromiseRejectedResult[];
+      if(failed.length)console.error("[lims] partial Supabase hydration — some queries failed:",failed.map(f=>f.reason));
+      const fmt=(r:PromiseSettledResult<unknown[]>)=>r.status==="fulfilled"?String(r.value.length):"ERR";
+      console.info(`[lims] hydrated from Supabase: ${fmt(uRes)} users, ${fmt(mRes)} methods, ${fmt(mpRes)} params, ${fmt(cRes)} cocs, ${fmt(sRes)} samples, ${fmt(tRes)} tests`);
     })();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
@@ -410,6 +435,15 @@ export default function App(){
   const[toast,setToast]=useState<{m:string;t:"ok"|"err"}|null>(null);
   const[tab,setTab]=useState("dash");const[focusSample,setFocusSample]=useState("");const[focusCoc,setFocusCoc]=useState("");
   const notify=(m:string,tp:"ok"|"err"="ok")=>{setToast({m,t:tp});setTimeout(()=>setToast(null),3000)};
+  // Run a Supabase write op pessimistically: if it throws, log + toast the
+  // user and return false so the caller skips its setState. When Supabase
+  // isn't configured this is a no-op that returns true (falls back to the
+  // localStorage-only path). Keeps every Supabase-wired handler readable.
+  const tryWrite=async(op:()=>Promise<void>,label:string):Promise<boolean>=>{
+    if(!isSupabaseConfigured)return true;
+    try{await op();return true;}
+    catch(err){console.error(`[lims] ${label} failed:`,err);notify(`Cloud save failed — ${label}`,"err");return false;}
+  };
   const log=(a:string,tb:string,ri:string,ov:string,nv:string)=>setAudit(p=>[...p,{id:gid(),userId:user!.id,action:a,tableName:tb,recordId:ri,oldValue:ov,newValue:nv,createdAt:now()}]);
   const addNotif=(type:Notification["type"],title:string,message:string,recipientId:string|null=null,linkTo?:string)=>{
     setNotifs(p=>[{id:gid(),type,title,message,recipientId,senderId:user?.id||"system",isRead:false,createdAt:now(),linkTo},...p]);
@@ -515,10 +549,30 @@ export default function App(){
 
       {/* COC — sorted newest first, searchable */}
       <TabsContent className="lims-fadein" value="coc"><CocPg cocs={cocs} samples={samples} tests={tests} users={users} me={user} goSample={goSample} methods={methods}
-        onCreate={(c,ss,tt)=>{setCocs(p=>[...p,c]);setSamples(p=>[...p,...ss]);setTests(p=>[...p,...tt]);log("INSERT","coc",c.id,"",c.cocNumber);notify(c.cocNumber+" created")}}
-        onEdit={(cid,upd)=>{const old=cocs.find(x=>x.id===cid);setCocs(p=>p.map(c=>c.id===cid?{...c,...upd}:c));log("UPDATE","coc",cid,old?old.projectName+" | "+old.specialInstructions:"",upd.projectName+(upd.specialInstructions?" | "+upd.specialInstructions:""));notify("COC updated")}}
-        onAddSamples={(cid,ss,tt)=>{setSamples(p=>[...p,...ss]);setTests(p=>[...p,...tt]);ss.forEach(s=>log("INSERT","sample",s.id,"",s.sampleId));notify(ss.length+" sample(s) added")}}
-        onStatusChange={(cid,os,ns)=>{setCocs(p=>p.map(c=>c.id===cid?{...c,cocStatus:ns}:c));log("UPDATE","coc",cid,"status="+os,"status="+ns);notify("COC status → "+ns)}}
+        onCreate={async(c,ss,tt)=>{
+          // TODO(phase 3.1): coc/samples/tests writes are sequential, not atomic. If samples
+          // or tests fail after the coc INSERT, the cloud is left with an orphan coc row.
+          // A Postgres RPC wrapper alongside the optimistic-concurrency work is the proper fix.
+          if(!(await tryWrite(async()=>{await createCoc(c);await insertSamples(ss);await insertTests(tt);},"create COC")))return;
+          setCocs(p=>[...p,c]);setSamples(p=>[...p,...ss]);setTests(p=>[...p,...tt]);
+          log("INSERT","coc",c.id,"",c.cocNumber);notify(c.cocNumber+" created");
+        }}
+        onEdit={async(cid,upd)=>{
+          const old=cocs.find(x=>x.id===cid);
+          if(!(await tryWrite(()=>updateCoc(cid,upd),"edit COC")))return;
+          setCocs(p=>p.map(c=>c.id===cid?{...c,...upd}:c));
+          log("UPDATE","coc",cid,old?old.projectName+" | "+old.specialInstructions:"",upd.projectName+(upd.specialInstructions?" | "+upd.specialInstructions:""));notify("COC updated");
+        }}
+        onAddSamples={async(cid,ss,tt)=>{
+          if(!(await tryWrite(async()=>{if(ss.length)await insertSamples(ss);if(tt.length)await insertTests(tt);},"add samples")))return;
+          setSamples(p=>[...p,...ss]);setTests(p=>[...p,...tt]);
+          ss.forEach(s=>log("INSERT","sample",s.id,"",s.sampleId));notify(ss.length+" sample(s) added");
+        }}
+        onStatusChange={async(cid,os,ns)=>{
+          if(!(await tryWrite(()=>updateCoc(cid,{cocStatus:ns}),"change COC status")))return;
+          setCocs(p=>p.map(c=>c.id===cid?{...c,cocStatus:ns}:c));
+          log("UPDATE","coc",cid,"status="+os,"status="+ns);notify("COC status → "+ns);
+        }}
       /></TabsContent>
 
       {/* Results — focused or grouped */}
@@ -530,19 +584,55 @@ export default function App(){
           notify(rs.length+" results recorded");
         }}
         onUpdate={(rid,ov,nv,pn,uid,reason)=>{setResults(p=>p.map(r=>r.id===rid?{...r,value:nv,originalValue:r.originalValue||r.value,amendedAt:now(),amendedBy:uid,amendmentReason:reason}:r));log("UPDATE","result",rid,pn+" = "+ov,pn+" = "+nv+" | Reason: "+reason);notify(pn+": "+ov+" -> "+nv)}}
-        onDeleteTest={(tid)=>{const test2=tests.find(x=>x.id===tid);setTests(p=>p.filter(x=>x.id!==tid));log("DELETE","test",tid,"",`${test2?.testType||"?"} removed`);notify("Test removed")}}
-        onAddTest={(sampleId,newTests)=>{setTests(p=>[...p,...newTests]);newTests.forEach(nt=>log("INSERT","test",nt.id,"",`${nt.testType} added`));notify(newTests.length+" method(s) added")}}
-        onUpdateSampleAmount={(sid,ia,au)=>{const old=samples.find(s=>s.id===sid);setSamples(p=>p.map(s=>s.id===sid?{...s,initialAmount:ia,amountUnit:au}:s));log("UPDATE","sample",sid,`${old?.initialAmount||0} ${old?.amountUnit||"mL"}`,`${ia} ${au}`);notify("Sample amount updated")}}
-        onUpdateTestAmount={(tid,amt)=>{const old=tests.find(x=>x.id===tid);setTests(p=>p.map(x=>x.id===tid?{...x,amountUsed:amt}:x));log("UPDATE","test",tid,`used: ${old?.amountUsed||0}`,`used: ${amt}`);notify("Amount used updated")}}
-        onVoidTest={(tid,reason)=>{
+        onDeleteTest={async(tid)=>{
+          const test2=tests.find(x=>x.id===tid);
+          if(!(await tryWrite(()=>deleteTest(tid),"delete test")))return;
+          setTests(p=>p.filter(x=>x.id!==tid));
+          log("DELETE","test",tid,"",`${test2?.testType||"?"} removed`);notify("Test removed");
+        }}
+        onAddTest={async(sampleId,newTests)=>{
+          if(!(await tryWrite(()=>insertTests(newTests),"add test(s)")))return;
+          setTests(p=>[...p,...newTests]);
+          newTests.forEach(nt=>log("INSERT","test",nt.id,"",`${nt.testType} added`));notify(newTests.length+" method(s) added");
+        }}
+        onUpdateSampleAmount={async(sid,ia,au)=>{
+          const old=samples.find(s=>s.id===sid);
+          if(!(await tryWrite(()=>updateSampleAmount(sid,ia,au),"update sample amount")))return;
+          setSamples(p=>p.map(s=>s.id===sid?{...s,initialAmount:ia,amountUnit:au}:s));
+          log("UPDATE","sample",sid,`${old?.initialAmount||0} ${old?.amountUnit||"mL"}`,`${ia} ${au}`);notify("Sample amount updated");
+        }}
+        onUpdateTestAmount={async(tid,amt)=>{
+          const old=tests.find(x=>x.id===tid);
+          if(!(await tryWrite(()=>updateTest(tid,{amountUsed:amt}),"update test amount")))return;
+          setTests(p=>p.map(x=>x.id===tid?{...x,amountUsed:amt}:x));
+          log("UPDATE","test",tid,`used: ${old?.amountUsed||0}`,`used: ${amt}`);notify("Amount used updated");
+        }}
+        onVoidTest={async(tid,reason)=>{
           const test2=tests.find(x=>x.id===tid);if(!test2)return;
-          // Mark test as VOIDED
-          setTests(p=>p.map(x=>x.id===tid?{...x,status:"VOIDED" as const,voidedBy:user.id,voidedAt:now(),voidReason:reason}:x));
-          log("UPDATE","test",tid,"status=COMPLETED","status=VOIDED | Reason: "+reason);
-          // Create a new PENDING test for re-entry
+          // Mint the replacement PENDING test up front so we can write both
+          // operations in the same Supabase call sequence. methodId is set
+          // from the currently-active method version (which may have been
+          // bumped since the voided test was created) so the new test points
+          // at the FK row; the snapshot fields stay anchored to the old
+          // test's snapshot so the readable name/version don't drift.
           const newTid=gid();
           const activeMeth=methods.find(m=>m.name===test2.testType&&!m.isArchived);
-          setTests(p=>[...p,{id:newTid,sampleId:test2.sampleId,testType:test2.testType,status:"PENDING",methodNameSnapshot:test2.testType,methodVersionSnapshot:activeMeth?.version||test2.methodVersionSnapshot||1}]);
+          const voidedAt=now();
+          const newTest:TestR={
+            id:newTid,sampleId:test2.sampleId,testType:test2.testType,status:"PENDING",
+            methodId:activeMeth?.id||test2.methodId,
+            methodNameSnapshot:test2.testType,
+            methodVersionSnapshot:activeMeth?.version||test2.methodVersionSnapshot||1,
+          };
+          // TODO(phase 3.1): void-then-insert is not atomic. If the insert fails after
+          // the update succeeds, the cloud has a voided test with no replacement
+          // (the UI also won't show one until next refresh). RPC wrapper fixes this.
+          if(!(await tryWrite(async()=>{
+            await updateTest(tid,{status:"VOIDED",voidedBy:user.id,voidedAt,voidReason:reason});
+            await insertTests([newTest]);
+          },"void test")))return;
+          setTests(p=>[...p.map(x=>x.id===tid?{...x,status:"VOIDED" as const,voidedBy:user.id,voidedAt,voidReason:reason}:x),newTest]);
+          log("UPDATE","test",tid,"status=COMPLETED","status=VOIDED | Reason: "+reason);
           log("INSERT","test",newTid,"",`${test2.testType} re-created after void`);
           notify(`${test2.testType} voided — new test created for re-entry`);
           addNotif("completed","Test Voided & Re-created",`${test2.testType} voided (${reason}). New blank test created.`,null,"test");
@@ -872,7 +962,7 @@ function CocPg({cocs,samples,tests,users,me,goSample,onCreate,onEdit,onAddSample
     const validNew=newSf.filter(x=>x.ci.trim());
     if(validNew.length>0){
       const ns:Sample[]=validNew.map(x=>({id:gid(),cocId:editCoc.id,sampleId:x.ci,samplingPoint:x.pt,matrix:x.mx,sampledTime:x.st?x.st.replace("T"," "):now(),initialAmount:parseFloat(x.ia)||undefined,amountUnit:x.au||undefined}));
-      const nt:TestR[]=[];ns.forEach(s=>newTt.forEach(tp=>{const m=activeMethods.find(x=>x.name===tp);nt.push({id:gid(),sampleId:s.id,testType:tp,status:"PENDING",methodNameSnapshot:tp,methodVersionSnapshot:m?.version||1})}));
+      const nt:TestR[]=[];ns.forEach(s=>newTt.forEach(tp=>{const m=activeMethods.find(x=>x.name===tp);nt.push({id:gid(),sampleId:s.id,testType:tp,status:"PENDING",methodId:m?.id,methodNameSnapshot:tp,methodVersionSnapshot:m?.version||1})}));
       onAddSamples(editCoc.id,ns,nt);
     }
     setEditCoc(null);
@@ -889,7 +979,7 @@ function CocPg({cocs,samples,tests,users,me,goSample,onCreate,onEdit,onAddSample
     if(cocs.some(c=>c.cocNumber===cocNum)){cocNum=cocNum+"-"+String(Date.now()).slice(-4);}
     const c:COC={id:cid,cocNumber:cocNum,projectName:f.pn,reportToName:f.rn,reportToEmail:f.re,cocDate:f.dr||now().slice(0,10),specialInstructions:f.si,createdBy:me.id,createdAt:now(),cocStatus:"IN_PROGRESS"};
     const ns:Sample[]=sf.filter(x=>x.ci).map(x=>({id:gid(),cocId:cid,sampleId:x.ci,samplingPoint:x.pt,matrix:x.mx,sampledTime:x.st?x.st.replace("T"," "):now(),initialAmount:parseFloat(x.ia)||undefined,amountUnit:x.au||undefined}));
-    const nt:TestR[]=[];ns.forEach(s=>tt.forEach(tp=>{const m=activeMethods.find(x=>x.name===tp);nt.push({id:gid(),sampleId:s.id,testType:tp,status:"PENDING",methodNameSnapshot:tp,methodVersionSnapshot:m?.version||1})}));
+    const nt:TestR[]=[];ns.forEach(s=>tt.forEach(tp=>{const m=activeMethods.find(x=>x.name===tp);nt.push({id:gid(),sampleId:s.id,testType:tp,status:"PENDING",methodId:m?.id,methodNameSnapshot:tp,methodVersionSnapshot:m?.version||1})}));
     onCreate(c,ns,nt);sF({pn:"",rn:"",re:"",dr:"",si:"",cocNum:""});sSf([{ci:"",pt:"",mx:"Water",st:"",ia:"500",au:"mL"}]);
   };
 
@@ -1471,7 +1561,7 @@ function TestPg({cocs,samples,tests,results,users,currentUser,onInput,onUpdate,o
         })()}</div>
         <DialogFooter><Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white lims-btn-press text-xs h-8" disabled={addMethodSel.length===0} onClick={()=>{
           if(!addMethodSample)return;
-          const newTests:TestR[]=addMethodSel.map(tp=>{const m=activeMethods.find(x=>x.name===tp);return{id:gid(),sampleId:addMethodSample,testType:tp,status:"PENDING" as const,methodNameSnapshot:tp,methodVersionSnapshot:m?.version||1}});
+          const newTests:TestR[]=addMethodSel.map(tp=>{const m=activeMethods.find(x=>x.name===tp);return{id:gid(),sampleId:addMethodSample,testType:tp,status:"PENDING" as const,methodId:m?.id,methodNameSnapshot:tp,methodVersionSnapshot:m?.version||1}});
           onAddTest(addMethodSample,newTests);setAddMethodSample(null);setAddMethodSel([]);
         }}>Add Methods</Button></DialogFooter>
       </DialogContent>

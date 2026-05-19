@@ -1,5 +1,8 @@
 // Barrel re-exports for the API layer. Import as:
-//   import { listUsers, listMethods, listMethodParams } from '@/api';
+//   import { listUsers, listMethods, listMethodParams, listCocs, ... } from '@/api';
 export * from './types';
 export * from './users';
 export * from './methods';
+export * from './cocs';
+export * from './samples';
+export * from './tests';
