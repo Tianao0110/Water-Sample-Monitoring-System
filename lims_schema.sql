@@ -160,20 +160,9 @@ CREATE INDEX idx_notif_time ON notification(created_at);
 -- ALTER TABLE test ADD CONSTRAINT chk_test_status CHECK (status IN ('PENDING', 'COMPLETED', 'VOIDED'));
 -- ALTER TABLE result ADD COLUMN amendment_reason TEXT;
 
--- ============================================================
--- SEED DATA
--- ============================================================
-INSERT INTO users (id, email, first_name, last_name, pwd_hash, role) VALUES
-    ('u1', 'admin@lims.com',   'Sarah', 'Chen',   'admin123', 'SUPER_ADMIN'),
-    ('u2', 'lab@lims.com',     'James', 'Wilson',  'lab123',   'STAFF'),
-    ('u3', 'manager@lims.com', 'Maria', 'Garcia',  'mgr123',   'ADMIN');
-
-INSERT INTO analytical_method (id, name, description, version, created_by) VALUES
-    ('m1', 'ICP',              'Inductively Coupled Plasma - metals analysis',          1, 'u1'),
-    ('m2', 'IC',               'Ion Chromatography - anions and organic acids',         1, 'u1'),
-    ('m3', 'Alkalinity',       'Alkalinity analysis - carbonate/bicarbonate/hydroxide', 1, 'u1'),
-    ('m4', 'pH-Conductivity',  'pH, temperature, and conductivity measurements',        1, 'u1'),
-    ('m5', 'TICTOC',           'Total Inorganic/Organic Carbon analysis',               1, 'u1');
+-- Seed data lives in seed_demo_data.sql — run that after this file.
+-- (Previously contained an older inline seed of 3 users + 5 methods;
+--  removed to avoid ID/name conflicts with the canonical 8-method seed.)
 
 -- v3.1.1 additions: Sample amount tracking
 -- ALTER TABLE sample ADD COLUMN initial_amount DECIMAL(10,2);

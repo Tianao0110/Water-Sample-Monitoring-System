@@ -22,6 +22,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
+import { listUsers, listMethods, listMethodParams } from "@/api";
+import { isSupabaseConfigured } from "@/lib/supabase";
 
 /* ================================================================
    TYPES — aligned with lims_schema.sql for future DB migration
@@ -385,6 +387,24 @@ export default function App(){
     const timer=setTimeout(()=>saveLS({users,cocs,samples,tests,results,audit,notifs,methods,methodParams,dark}),300);
     return()=>clearTimeout(timer);
   },[users,cocs,samples,tests,results,audit,notifs,methods,methodParams,dark]);
+  // Hydrate users + methods + method params from Supabase on mount.
+  // Only overrides local state when Supabase returns rows, so an
+  // unconfigured or empty backend leaves the localStorage seed intact.
+  // (COC/sample/test/result/audit/notif still come from localStorage —
+  // those tables will migrate in Phase 2.2f.)
+  useEffect(()=>{
+    if(!isSupabaseConfigured){console.warn("[lims] Supabase not configured — running in localStorage-only mode");return;}
+    (async()=>{
+      try{
+        const[u,m,mp]=await Promise.all([listUsers(),listMethods(),listMethodParams()]);
+        if(u.length)setUsers(u);
+        if(m.length)setMethods(m);
+        if(mp.length)setMethodParams(mp);
+        console.info(`[lims] hydrated from Supabase: ${u.length} users, ${m.length} methods, ${mp.length} params`);
+      }catch(err){console.error("[lims] Supabase hydration failed — staying on localStorage:",err);}
+    })();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[]);
   const[bellOpen,setBellOpen]=useState(false);
   const[sendDlg,setSendDlg]=useState(false);
   const[toast,setToast]=useState<{m:string;t:"ok"|"err"}|null>(null);
