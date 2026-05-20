@@ -256,3 +256,5 @@ ALTER TABLE method_parameter  DISABLE ROW LEVEL SECURITY;
 ALTER TABLE coc               DISABLE ROW LEVEL SECURITY;
 ALTER TABLE sample            DISABLE ROW LEVEL SECURITY;
 ALTER TABLE test              DISABLE ROW LEVEL SECURITY;
+-- Phase 2.2f.B3 (result write — insertResults + amendResult):
+ALTER TABLE result            DISABLE ROW LEVEL SECURITY;

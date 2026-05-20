@@ -27,6 +27,7 @@ import {
   listCocs, createCoc, updateCoc,
   listSamples, insertSamples, updateSampleAmount,
   listTests, insertTests, updateTest, deleteTest,
+  listResults, insertResults, amendResult,
 } from "@/api";
 import { isSupabaseConfigured } from "@/lib/supabase";
 
@@ -414,8 +415,8 @@ export default function App(){
   useEffect(()=>{
     if(!isSupabaseConfigured){console.warn("[lims] Supabase not configured — running in localStorage-only mode");return;}
     (async()=>{
-      const[uRes,mRes,mpRes,cRes,sRes,tRes]=await Promise.allSettled([
-        listUsers(),listMethods(),listMethodParams(),listCocs(),listSamples(),listTests(),
+      const[uRes,mRes,mpRes,cRes,sRes,tRes,rRes]=await Promise.allSettled([
+        listUsers(),listMethods(),listMethodParams(),listCocs(),listSamples(),listTests(),listResults(),
       ]);
       if(uRes.status==="fulfilled"&&uRes.value.length)setUsers(uRes.value);
       if(mRes.status==="fulfilled"&&mRes.value.length)setMethods(mRes.value);
@@ -423,10 +424,11 @@ export default function App(){
       if(cRes.status==="fulfilled")setCocs(cRes.value);
       if(sRes.status==="fulfilled")setSamples(sRes.value);
       if(tRes.status==="fulfilled")setTests(tRes.value);
-      const failed=[uRes,mRes,mpRes,cRes,sRes,tRes].filter(r=>r.status==="rejected") as PromiseRejectedResult[];
+      if(rRes.status==="fulfilled")setResults(rRes.value);
+      const failed=[uRes,mRes,mpRes,cRes,sRes,tRes,rRes].filter(r=>r.status==="rejected") as PromiseRejectedResult[];
       if(failed.length)console.error("[lims] partial Supabase hydration — some queries failed:",failed.map(f=>f.reason));
       const fmt=(r:PromiseSettledResult<unknown[]>)=>r.status==="fulfilled"?String(r.value.length):"ERR";
-      console.info(`[lims] hydrated from Supabase: ${fmt(uRes)} users, ${fmt(mRes)} methods, ${fmt(mpRes)} params, ${fmt(cRes)} cocs, ${fmt(sRes)} samples, ${fmt(tRes)} tests`);
+      console.info(`[lims] hydrated from Supabase: ${fmt(uRes)} users, ${fmt(mRes)} methods, ${fmt(mpRes)} params, ${fmt(cRes)} cocs, ${fmt(sRes)} samples, ${fmt(tRes)} tests, ${fmt(rRes)} results`);
     })();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
@@ -577,13 +579,29 @@ export default function App(){
 
       {/* Results — focused or grouped */}
       <TabsContent className="lims-fadein" value="test"><TestPg cocs={cocs} samples={samples} tests={tests} results={results} users={users} currentUser={user} methods={methods} methodParams={methodParams}
-        onInput={(tid,rs,amtUsed)=>{
+        onInput={async(tid,rs,amtUsed)=>{
+          // TODO(phase 3.1): insertResults + updateTest are not atomic; an RPC
+          // wrapper alongside optimistic concurrency lands the proper fix.
+          if(!(await tryWrite(async()=>{
+            await insertResults(rs);
+            await updateTest(tid,{status:"COMPLETED",...(amtUsed?{amountUsed:amtUsed}:{})});
+          },"submit results")))return;
           setResults(p=>[...p,...rs]);setTests(p=>p.map(x=>x.id===tid?{...x,status:"COMPLETED" as const,amountUsed:amtUsed||x.amountUsed}:x));
           rs.forEach(r=>log("INSERT","result",r.id,"",r.paramName+" = "+r.value+" "+r.unit));
           if(amtUsed)log("UPDATE","test",tid,"","Amount used: "+amtUsed);
           notify(rs.length+" results recorded");
         }}
-        onUpdate={(rid,ov,nv,pn,uid,reason)=>{setResults(p=>p.map(r=>r.id===rid?{...r,value:nv,originalValue:r.originalValue||r.value,amendedAt:now(),amendedBy:uid,amendmentReason:reason}:r));log("UPDATE","result",rid,pn+" = "+ov,pn+" = "+nv+" | Reason: "+reason);notify(pn+": "+ov+" -> "+nv)}}
+        onUpdate={async(rid,ov,nv,pn,uid,reason)=>{
+          // First-amend semantics: original_value stays whatever the value was
+          // BEFORE the very first amendment. On subsequent amends we keep
+          // sending the same original_value, which is a no-op write.
+          const existing=results.find(r=>r.id===rid);
+          const originalValue=existing?.originalValue||existing?.value||ov;
+          const amendedAt=now();
+          if(!(await tryWrite(()=>amendResult(rid,{value:nv,originalValue,amendedBy:uid,amendedAt,amendmentReason:reason}),"amend result")))return;
+          setResults(p=>p.map(r=>r.id===rid?{...r,value:nv,originalValue:r.originalValue||r.value,amendedAt,amendedBy:uid,amendmentReason:reason}:r));
+          log("UPDATE","result",rid,pn+" = "+ov,pn+" = "+nv+" | Reason: "+reason);notify(pn+": "+ov+" -> "+nv);
+        }}
         onDeleteTest={async(tid)=>{
           const test2=tests.find(x=>x.id===tid);
           if(!(await tryWrite(()=>deleteTest(tid),"delete test")))return;

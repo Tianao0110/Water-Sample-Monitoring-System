@@ -6,3 +6,4 @@ export * from './methods';
 export * from './cocs';
 export * from './samples';
 export * from './tests';
+export * from './results';

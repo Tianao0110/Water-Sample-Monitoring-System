@@ -80,3 +80,18 @@ export interface TestR {
   voidReason?: string;
   amountUsed?: number;
 }
+
+export interface Result {
+  id: string;
+  testId: string;
+  paramName: string;
+  value: string;
+  unit: string;
+  originalValue?: string;
+  amendedAt?: string;
+  amendedBy?: string;
+  amendmentReason?: string;
+  guidelineValueSnapshot?: number;
+  guidelineOpSnapshot?: string;
+  createdAt?: string;
+}
