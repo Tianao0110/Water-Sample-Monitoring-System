@@ -95,3 +95,35 @@ export interface Result {
   guidelineOpSnapshot?: string;
   createdAt?: string;
 }
+
+export type AuditAction = 'INSERT' | 'UPDATE' | 'DELETE' | 'EXPORT';
+
+export interface AuditLog {
+  id: string;
+  userId: string;
+  action: string; // widened from AuditAction for forward compat; the DB CHECK keeps it bounded
+  tableName: string;
+  recordId: string;
+  oldValue: string;
+  newValue: string;
+  createdAt: string;
+}
+
+export type NotificationType =
+  | 'framework'
+  | 'announcement'
+  | 'exceedance'
+  | 'completed'
+  | 'role';
+
+export interface Notification {
+  id: string;
+  type: NotificationType;
+  title: string;
+  message: string;
+  recipientId: string | null;
+  senderId: string;
+  isRead: boolean;
+  createdAt: string;
+  linkTo?: string;
+}

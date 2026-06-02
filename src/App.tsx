@@ -28,6 +28,8 @@ import {
   listSamples, insertSamples, updateSampleAmount,
   listTests, insertTests, updateTest, deleteTest,
   listResults, insertResults, amendResult,
+  listAuditLogs, insertAuditLog,
+  listNotifications, insertNotification, markNotificationRead, markAllNotificationsRead,
 } from "@/api";
 import { isSupabaseConfigured } from "@/lib/supabase";
 
@@ -415,8 +417,10 @@ export default function App(){
   useEffect(()=>{
     if(!isSupabaseConfigured){console.warn("[lims] Supabase not configured — running in localStorage-only mode");return;}
     (async()=>{
-      const[uRes,mRes,mpRes,cRes,sRes,tRes,rRes]=await Promise.allSettled([
-        listUsers(),listMethods(),listMethodParams(),listCocs(),listSamples(),listTests(),listResults(),
+      const[uRes,mRes,mpRes,cRes,sRes,tRes,rRes,aRes,nRes]=await Promise.allSettled([
+        listUsers(),listMethods(),listMethodParams(),
+        listCocs(),listSamples(),listTests(),listResults(),
+        listAuditLogs(),listNotifications(),
       ]);
       if(uRes.status==="fulfilled"&&uRes.value.length)setUsers(uRes.value);
       if(mRes.status==="fulfilled"&&mRes.value.length)setMethods(mRes.value);
@@ -425,10 +429,12 @@ export default function App(){
       if(sRes.status==="fulfilled")setSamples(sRes.value);
       if(tRes.status==="fulfilled")setTests(tRes.value);
       if(rRes.status==="fulfilled")setResults(rRes.value);
-      const failed=[uRes,mRes,mpRes,cRes,sRes,tRes,rRes].filter(r=>r.status==="rejected") as PromiseRejectedResult[];
+      if(aRes.status==="fulfilled")setAudit(aRes.value);
+      if(nRes.status==="fulfilled")setNotifs(nRes.value);
+      const failed=[uRes,mRes,mpRes,cRes,sRes,tRes,rRes,aRes,nRes].filter(r=>r.status==="rejected") as PromiseRejectedResult[];
       if(failed.length)console.error("[lims] partial Supabase hydration — some queries failed:",failed.map(f=>f.reason));
       const fmt=(r:PromiseSettledResult<unknown[]>)=>r.status==="fulfilled"?String(r.value.length):"ERR";
-      console.info(`[lims] hydrated from Supabase: ${fmt(uRes)} users, ${fmt(mRes)} methods, ${fmt(mpRes)} params, ${fmt(cRes)} cocs, ${fmt(sRes)} samples, ${fmt(tRes)} tests, ${fmt(rRes)} results`);
+      console.info(`[lims] hydrated from Supabase: ${fmt(uRes)} users, ${fmt(mRes)} methods, ${fmt(mpRes)} params, ${fmt(cRes)} cocs, ${fmt(sRes)} samples, ${fmt(tRes)} tests, ${fmt(rRes)} results, ${fmt(aRes)} audit, ${fmt(nRes)} notifs`);
     })();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
@@ -446,9 +452,23 @@ export default function App(){
     try{await op();return true;}
     catch(err){console.error(`[lims] ${label} failed:`,err);notify(`Cloud save failed — ${label}`,"err");return false;}
   };
-  const log=(a:string,tb:string,ri:string,ov:string,nv:string)=>setAudit(p=>[...p,{id:gid(),userId:user!.id,action:a,tableName:tb,recordId:ri,oldValue:ov,newValue:nv,createdAt:now()}]);
+  // Lenient cloud audit: failure here is logged but never blocks the
+  // primary handler that called us. A transient audit-table outage
+  // must not undo lab work — see Phase 2.2f.B4 design note in
+  // DATA_INTEGRITY.md (audit is append-only, missing rows surface
+  // via the failed Supabase row vs the in-memory `audit` array).
+  const log=(a:string,tb:string,ri:string,ov:string,nv:string)=>{
+    const entry={id:gid(),userId:user!.id,action:a,tableName:tb,recordId:ri,oldValue:ov,newValue:nv,createdAt:now()};
+    setAudit(p=>[...p,entry]);
+    if(isSupabaseConfigured)insertAuditLog(entry).catch(err=>console.error("[lims] audit log write failed:",err));
+  };
+  // Fire-and-forget notification insert. Missing a "test completed"
+  // toast on the cloud copy is purely an informational loss; we do
+  // not slow down the originating action waiting for it.
   const addNotif=(type:Notification["type"],title:string,message:string,recipientId:string|null=null,linkTo?:string)=>{
-    setNotifs(p=>[{id:gid(),type,title,message,recipientId,senderId:user?.id||"system",isRead:false,createdAt:now(),linkTo},...p]);
+    const entry={id:gid(),type,title,message,recipientId,senderId:user?.id||"system",isRead:false,createdAt:now(),linkTo};
+    setNotifs(p=>[entry,...p]);
+    if(isSupabaseConfigured)insertNotification(entry).catch(err=>console.error("[lims] notification write failed:",err));
   };
 
   /* ---- Data Export / Import ---- */
@@ -509,8 +529,17 @@ export default function App(){
   const myNotifs=notifs.filter(n=>n.recipientId===null||n.recipientId===user.id);
   const bellNotifs=myNotifs.slice(0,3);
   const unreadCount=myNotifs.filter(n=>!n.isRead).length;
-  const markRead=(nid:string)=>setNotifs(p=>p.map(n=>n.id===nid?{...n,isRead:true}:n));
-  const markAllRead=()=>setNotifs(p=>p.map(n=>(n.recipientId===null||n.recipientId===user.id)?{...n,isRead:true}:n));
+  // Mark-read is optimistic: flip local state immediately, push to
+  // cloud in the background. Worst case on failure: the unread dot
+  // reappears after next hydration, which is harmless.
+  const markRead=(nid:string)=>{
+    setNotifs(p=>p.map(n=>n.id===nid?{...n,isRead:true}:n));
+    if(isSupabaseConfigured)markNotificationRead(nid).catch(err=>console.error("[lims] markRead failed:",err));
+  };
+  const markAllRead=()=>{
+    setNotifs(p=>p.map(n=>(n.recipientId===null||n.recipientId===user.id)?{...n,isRead:true}:n));
+    if(isSupabaseConfigured)markAllNotificationsRead(user.id).catch(err=>console.error("[lims] markAllRead failed:",err));
+  };
 
   return(
   <Tc.Provider value={ctxVal}>

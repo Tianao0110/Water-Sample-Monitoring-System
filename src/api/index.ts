@@ -7,3 +7,5 @@ export * from './cocs';
 export * from './samples';
 export * from './tests';
 export * from './results';
+export * from './audit';
+export * from './notifications';

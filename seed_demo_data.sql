@@ -231,6 +231,17 @@ ALTER TABLE sample ADD COLUMN IF NOT EXISTS amount_unit    VARCHAR(10) DEFAULT '
 ALTER TABLE test   ADD COLUMN IF NOT EXISTS amount_used    DECIMAL(10,2);
 
 -- ============================================================
+-- Phase 2.2f.B4: widen audit_log.action CHECK to include 'EXPORT'
+-- App.tsx logs full-data exports through the same audit pipeline as
+-- INSERT/UPDATE/DELETE; the original CHECK constraint rejected it.
+-- (Safe to re-run: DROP IF EXISTS, then re-add.)
+-- ============================================================
+ALTER TABLE audit_log DROP CONSTRAINT IF EXISTS chk_audit_action;
+ALTER TABLE audit_log
+  ADD CONSTRAINT chk_audit_action
+  CHECK (action IN ('INSERT', 'UPDATE', 'DELETE', 'EXPORT'));
+
+-- ============================================================
 -- RLS — narrowly disabled per phase (anon key only, single-tenant demo).
 -- Each follow-up phase extends this list one table at a time as it gets
 -- wired. The other 3 tables (result, audit_log, notification) keep RLS
@@ -258,3 +269,6 @@ ALTER TABLE sample            DISABLE ROW LEVEL SECURITY;
 ALTER TABLE test              DISABLE ROW LEVEL SECURITY;
 -- Phase 2.2f.B3 (result write — insertResults + amendResult):
 ALTER TABLE result            DISABLE ROW LEVEL SECURITY;
+-- Phase 2.2f.B4 (audit + notification write):
+ALTER TABLE audit_log         DISABLE ROW LEVEL SECURITY;
+ALTER TABLE notification      DISABLE ROW LEVEL SECURITY;
