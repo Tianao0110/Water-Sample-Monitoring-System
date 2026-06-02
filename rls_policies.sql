@@ -152,10 +152,14 @@ CREATE POLICY coc_select ON public.coc
 
 DROP POLICY IF EXISTS coc_insert ON public.coc;
 CREATE POLICY coc_insert ON public.coc
-  FOR INSERT TO authenticated WITH CHECK (public.is_admin_or_super());
--- ^ README: "Creating a New COC" is reachable for everyone via UI but
---   the data integrity story expects ADMIN+ — STAFF building real
---   bench COCs without supervision is the wrong default.
+  FOR INSERT TO authenticated WITH CHECK (true);
+-- ^ STAFF must be able to create a COC: the typical workflow is the
+--   tech receives samples from a client at the bench and starts the
+--   chain-of-custody form right there. Locking creation to ADMIN+
+--   would force every intake to wait on a manager and break the
+--   day-to-day flow. README's role table does not list COC creation
+--   as an ADMIN-only privilege — ADMIN's COC-specific powers are
+--   "Edit COC details and add samples" (see coc_update below).
 
 DROP POLICY IF EXISTS coc_update ON public.coc;
 CREATE POLICY coc_update ON public.coc
@@ -174,9 +178,12 @@ CREATE POLICY sample_select ON public.sample
 
 DROP POLICY IF EXISTS sample_insert ON public.sample;
 CREATE POLICY sample_insert ON public.sample
-  FOR INSERT TO authenticated WITH CHECK (public.is_admin_or_super());
--- ^ Samples are created alongside a COC (or via "Edit COC → Add new
---   samples"), both ADMIN+ paths.
+  FOR INSERT TO authenticated WITH CHECK (true);
+-- ^ Mirrors coc_insert: a STAFF-created COC has to be allowed to
+--   land its samples too, otherwise the create call fails on the
+--   second statement and the COC is left orphan. The ADMIN-only
+--   "Edit COC → Add new samples" path uses the same INSERT —
+--   role restriction lives in the UI gating that button.
 
 DROP POLICY IF EXISTS sample_update ON public.sample;
 CREATE POLICY sample_update ON public.sample
