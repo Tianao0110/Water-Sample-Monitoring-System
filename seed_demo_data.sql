@@ -231,6 +231,27 @@ ALTER TABLE sample ADD COLUMN IF NOT EXISTS amount_unit    VARCHAR(10) DEFAULT '
 ALTER TABLE test   ADD COLUMN IF NOT EXISTS amount_used    DECIMAL(10,2);
 
 -- ============================================================
+-- PR review wave 2 (Copilot #2-#6): relax test.method_id NOT NULL.
+--
+-- A test row's canonical identity is the (method_name_snapshot,
+-- method_version_snapshot) pair, frozen at the time of test creation
+-- — that is the GLP-compliant "what method was used here" answer.
+-- The method_id FK is a convenience pointer to the current
+-- analytical_method row of that name/version.
+--
+-- The FK can legitimately be NULL when the source method was
+-- archived between the user opening "+ New COC" and submitting it
+-- (the method is no longer in activeMethods, so the mint-site
+-- lookup `methods.find(m => m.name === tp && !m.isArchived)` returns
+-- undefined). Forcing NOT NULL here would punish the lab technician
+-- for an admin's operational decision they had no warning of —
+-- they'd lose the entire form on submit. Snapshot-canonical identity
+-- means we can safely accept NULL here and still display "ICP v1"
+-- on the test card from the snapshot fields.
+-- ============================================================
+ALTER TABLE test ALTER COLUMN method_id DROP NOT NULL;
+
+-- ============================================================
 -- Phase 2.2f.B4: widen audit_log.action CHECK to include 'EXPORT'
 -- App.tsx logs full-data exports through the same audit pipeline as
 -- INSERT/UPDATE/DELETE; the original CHECK constraint rejected it.

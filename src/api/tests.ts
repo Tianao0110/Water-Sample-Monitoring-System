@@ -36,6 +36,13 @@ function toRow(t: TestR): Omit<TestRow, 'created_at'> & { created_at?: string } 
   // Schema requires method_name_snapshot / method_version_snapshot NOT NULL.
   // Fall back to testType / 1 if the caller didn't populate the snapshot
   // fields explicitly (older mint sites in App.tsx omit them).
+  //
+  // method_id is deliberately nullable (see the migration in
+  // seed_demo_data.sql): canonical test identity is the snapshot pair
+  // above, not the FK. The FK is NULL when the source method was
+  // archived between the mint dialog opening and the submit click;
+  // failing the insert there would lose the lab technician's whole
+  // form for an operational decision they didn't make.
   return {
     id: t.id,
     sample_id: t.sampleId,

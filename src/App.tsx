@@ -406,14 +406,14 @@ export default function App(){
   //      override local state when Supabase returned non-empty rows. An
   //      unconfigured or empty backend therefore leaves the in-file SEED_*
   //      arrays / localStorage cache intact, so the app still demos.
-  //   2. Business tables (coc, sample, test): Supabase is the source of
-  //      truth — override unconditionally on success even when empty. This
-  //      wipes the SC/SS/STT localStorage-era seed COCs that aren't real
-  //      Supabase rows; any subsequent edit attempt against them would
-  //      silently 0-row UPDATE the cloud anyway.
+  //   2. Business tables (coc, sample, test, result, audit, notification):
+  //      Supabase is the source of truth — override unconditionally on
+  //      success even when empty. This wipes the SC/SS/STT localStorage-
+  //      era seed COCs that aren't real Supabase rows; any subsequent
+  //      edit attempt against them would silently 0-row UPDATE the cloud
+  //      anyway.
   //
-  // (Result/audit/notification are still localStorage-only — they migrate
-  // in Phase 2.2f.B3 and B4.)
+  // (Phase 2.2 close-out: all 9 tables are now Supabase-backed.)
   useEffect(()=>{
     if(!isSupabaseConfigured){console.warn("[lims] Supabase not configured — running in localStorage-only mode");return;}
     (async()=>{
