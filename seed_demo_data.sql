@@ -33,9 +33,14 @@ BEGIN;
 -- for removal in Phase 2.3.e cleanup. The ON CONFLICT (email)
 -- preserves whatever this row looks like if a fresh trigger run
 -- ever tries to re-create it from a new auth.users insert.
+-- target-less ON CONFLICT DO NOTHING catches BOTH a PK clash on id='u1'
+-- AND a UNIQUE clash on email='admin@lims.com'. The trigger may already
+-- have inserted a row with a different id (a UUID minted by Supabase
+-- Auth) but the same email, and we want the seed to no-op in that case
+-- instead of failing on the unique(email) constraint.
 INSERT INTO users (id, email, first_name, last_name, pwd_hash, role, is_active, created_at) VALUES
   ('u1', 'admin@lims.com', 'Sarah', 'Chen', '', 'SUPER_ADMIN', TRUE, '2026-03-01 00:00:00')
-ON CONFLICT (id) DO NOTHING;
+ON CONFLICT DO NOTHING;
 
 -- ---------- ANALYTICAL METHODS ----------
 INSERT INTO analytical_method (id, name, description, version, is_archived, created_by, created_at, updated_at) VALUES
@@ -47,7 +52,10 @@ INSERT INTO analytical_method (id, name, description, version, is_archived, crea
   ('m6', 'pH-Conductivity',   'pH, temperature, and conductivity',                            1, FALSE, 'u1', '2026-03-01 00:00:00', '2026-03-01 00:00:00'),
   ('m7', 'TICTOC',            'Total Inorganic/Organic Carbon',                               1, FALSE, 'u1', '2026-03-01 00:00:00', '2026-03-01 00:00:00'),
   ('m8', 'TSS',               'Total Suspended Solids',                                       1, FALSE, 'u1', '2026-03-01 00:00:00', '2026-03-01 00:00:00')
-ON CONFLICT (id) DO NOTHING;
+-- target-less so an existing name+version row with a different id (rare,
+-- but possible if an older seed used different id strings) also no-ops
+-- instead of erroring on uq_method_name_version.
+ON CONFLICT DO NOTHING;
 
 -- ---------- METHOD PARAMETERS ----------
 -- ICP (m1) — 62 params (DM ppb 1-26, TM ppb 27-52, DM ppm 53-57, TM ppm 58-62)
@@ -274,33 +282,27 @@ ALTER TABLE audit_log
   CHECK (action IN ('INSERT', 'UPDATE', 'DELETE', 'EXPORT'));
 
 -- ============================================================
--- RLS — narrowly disabled per phase (anon key only, single-tenant demo).
--- Each follow-up phase extends this list one table at a time as it gets
--- wired. The other 3 tables (result, audit_log, notification) keep RLS
--- enabled until Phase 2.2f.B3 / B4 actually start reading/writing them.
+-- RLS:
 --
--- This entire block MUST be replaced with real role-based policies in
--- Phase 2.3 once supabase.auth.signInWithPassword() supplies an
--- authenticated identity. Until then, the anon key is essentially a
--- master key on the listed tables — acceptable for a single-tenant
--- demo, NOT acceptable for real lab data.
+-- Phase 2.2 (read + write before Auth existed) required the anon key
+-- to have unrestricted access, so this file used to DISABLE ROW LEVEL
+-- SECURITY on every table the migration touched, one table per phase.
 --
--- Re-enable later with (sketch):
---   ALTER TABLE users ENABLE ROW LEVEL SECURITY;
---   CREATE POLICY "authenticated_read" ON users
---     FOR SELECT TO authenticated USING (true);
---   ... per table, per action
+-- Phase 2.3.d supersedes that block — RLS is re-enabled with role-based
+-- policies defined in rls_policies.sql, which you should run on top of
+-- this seed (after lims_schema.sql + seed_demo_data.sql + the Phase
+-- 2.3.a auth trigger). rls_policies.sql is idempotent; the policies
+-- map directly to the README "Roles & Permissions" section.
+--
+-- If you really need the old open-anon behaviour for a quick local
+-- demo without Auth (e.g. a one-off screenshot), run this snippet:
+--   ALTER TABLE users             DISABLE ROW LEVEL SECURITY;
+--   ALTER TABLE analytical_method DISABLE ROW LEVEL SECURITY;
+--   ALTER TABLE method_parameter  DISABLE ROW LEVEL SECURITY;
+--   ALTER TABLE coc               DISABLE ROW LEVEL SECURITY;
+--   ALTER TABLE sample            DISABLE ROW LEVEL SECURITY;
+--   ALTER TABLE test              DISABLE ROW LEVEL SECURITY;
+--   ALTER TABLE result            DISABLE ROW LEVEL SECURITY;
+--   ALTER TABLE audit_log         DISABLE ROW LEVEL SECURITY;
+--   ALTER TABLE notification      DISABLE ROW LEVEL SECURITY;
 -- ============================================================
--- Phase 2.2 (read + methods write):
-ALTER TABLE users             DISABLE ROW LEVEL SECURITY;
-ALTER TABLE analytical_method DISABLE ROW LEVEL SECURITY;
-ALTER TABLE method_parameter  DISABLE ROW LEVEL SECURITY;
--- Phase 2.2f.B2 (COC / sample / test write):
-ALTER TABLE coc               DISABLE ROW LEVEL SECURITY;
-ALTER TABLE sample            DISABLE ROW LEVEL SECURITY;
-ALTER TABLE test              DISABLE ROW LEVEL SECURITY;
--- Phase 2.2f.B3 (result write — insertResults + amendResult):
-ALTER TABLE result            DISABLE ROW LEVEL SECURITY;
--- Phase 2.2f.B4 (audit + notification write):
-ALTER TABLE audit_log         DISABLE ROW LEVEL SECURITY;
-ALTER TABLE notification      DISABLE ROW LEVEL SECURITY;
