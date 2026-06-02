@@ -250,6 +250,16 @@ ALTER TABLE sample ADD COLUMN IF NOT EXISTS amount_unit    VARCHAR(10) DEFAULT '
 ALTER TABLE test   ADD COLUMN IF NOT EXISTS amount_used    DECIMAL(10,2);
 
 -- ============================================================
+-- Phase 2.3.e: drop public.users.pwd_hash entirely.
+-- Password storage moved to auth.users.encrypted_password in Phase 2.3.b;
+-- this column has been dead client-side ever since (Phase 2.3.b stopped
+-- selecting it, Phase 2.3.e wave 3 fix stopped writing real values into
+-- it). With it gone, the credential-leak class of bugs Copilot kept
+-- raising on PR review waves 1 and 3 cannot recur.
+-- ============================================================
+ALTER TABLE users DROP COLUMN IF EXISTS pwd_hash;
+
+-- ============================================================
 -- PR review wave 2 (Copilot #2-#6): relax test.method_id NOT NULL.
 --
 -- A test row's canonical identity is the (method_name_snapshot,

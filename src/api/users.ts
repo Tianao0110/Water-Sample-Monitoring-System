@@ -25,10 +25,6 @@ function fromRow(r: UserRow): User {
     email: r.email,
     firstName: r.first_name,
     lastName: r.last_name,
-    // Local state still types this field as required for backward compat
-    // with the localStorage-era User shape; the empty string is a marker
-    // that the value is no longer authoritative anywhere.
-    pwdHash: '',
     role: r.role,
     isActive: r.is_active,
     createdAt: r.created_at,
@@ -67,35 +63,40 @@ export async function findUserByEmail(email: string): Promise<User | null> {
   return data ? fromRow(data as UserRow) : null;
 }
 
-// Write side — translate camelCase back to snake_case row shape. Note
-// pwd_hash is set to '' here, NOT to whatever the caller's User object
-// carries: Supabase Auth owns the credential, and echoing a UI-typed
-// password into public.users would be the bug Copilot review wave 3 #1
-// was about. The column itself is NOT NULL in the schema today (Phase
-// 2.3.e drops it), so we still need to send the field — just with an
-// empty value.
-function toRow(u: User): UserRow & { pwd_hash: string } {
+// Write side — translate camelCase back to snake_case row shape. After
+// Phase 2.3.e the schema has no pwd_hash column at all (Supabase Auth
+// owns credentials in auth.users.encrypted_password), so toRow emits
+// only the profile fields that public.users still carries.
+function toRow(u: User): UserRow {
   return {
     id: u.id,
     email: u.email,
     first_name: u.firstName,
     last_name: u.lastName,
-    pwd_hash: '',
     role: u.role,
     is_active: u.isActive ?? true,
     created_at: u.createdAt,
   };
 }
 
-// Insert a brand-new user. Caller has already minted the id via gid().
+// Insert a brand-new public.users row directly. After Phase 2.3.d the
+// users RLS policy blocks this path for any client (authenticated or
+// not) — the only legitimate way to land a row in public.users is the
+// on_auth_user_created trigger fired by an auth.users insert. This
+// helper is kept for future use by a service-role context (e.g. the
+// Phase 2.3.c2 Edge Function invite flow); the in-app UserPg no longer
+// calls it. Calling from a browser session will return a Postgres
+// 42501 (permission denied) error.
 export async function createUser(u: User): Promise<void> {
   const { error } = await supabase.from('users').insert(toRow(u));
   if (error) throw error;
 }
 
-// Patch a subset of fields on an existing user. Used by role changes,
-// profile edits (name/email), and deactivation. Only the supplied
-// camelCase fields are translated and sent; absent fields stay as-is.
+// Patch a subset of profile fields on an existing user. Used by role
+// changes, name/email edits, and deactivation. Password changes go
+// through Supabase Auth directly (admin uses dashboard, or a future
+// supabase.auth.resetPasswordForEmail flow) — they no longer touch
+// this row.
 export async function updateUser(
   userId: string,
   patch: Partial<Omit<User, 'id' | 'createdAt'>>,
@@ -105,7 +106,6 @@ export async function updateUser(
   if (patch.firstName !== undefined) row.first_name = patch.firstName;
   if (patch.lastName !== undefined) row.last_name = patch.lastName;
   if (patch.role !== undefined) row.role = patch.role;
-  if (patch.pwdHash !== undefined) row.pwd_hash = patch.pwdHash;
   if (patch.isActive !== undefined) row.is_active = patch.isActive;
   if (Object.keys(row).length === 0) return;
   const { error } = await supabase.from('users').update(row).eq('id', userId);

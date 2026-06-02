@@ -23,7 +23,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
 import {
-  listUsers, listMethods, listMethodParams, syncMethods, syncMethodParams, createUser, updateUser, findUserByEmail,
+  listUsers, listMethods, listMethodParams, syncMethods, syncMethodParams, updateUser, findUserByEmail,
   listCocs, createCoc, updateCoc,
   listSamples, insertSamples, updateSampleAmount,
   listTests, insertTests, updateTest, deleteTest,
@@ -37,7 +37,7 @@ import { isSupabaseConfigured, supabase } from "@/lib/supabase";
    TYPES — aligned with lims_schema.sql for future DB migration
    camelCase maps to snake_case: firstName → first_name, etc.
    ================================================================ */
-interface User{id:string;email:string;firstName:string;lastName:string;role:"SUPER_ADMIN"|"ADMIN"|"STAFF";pwdHash:string;createdAt:string;isActive?:boolean}
+interface User{id:string;email:string;firstName:string;lastName:string;role:"SUPER_ADMIN"|"ADMIN"|"STAFF";createdAt:string;isActive?:boolean}
 interface COC{id:string;cocNumber:string;projectName:string;reportToName:string;reportToEmail:string;cocDate:string;specialInstructions:string;createdBy:string;createdAt:string;cocStatus:"IN_PROGRESS"|"UNDER_REVIEW"|"FINAL"}
 interface Sample{id:string;cocId:string;sampleId:string;samplingPoint:string;matrix:string;sampledTime:string;initialAmount?:number;amountUnit?:string}
 interface TestR{id:string;sampleId:string;testType:string;status:"PENDING"|"COMPLETED"|"VOIDED";methodId?:string;methodNameSnapshot?:string;methodVersionSnapshot?:number;createdAt?:string;voidedBy?:string;voidedAt?:string;voidReason?:string;amountUsed?:number}
@@ -283,7 +283,13 @@ function ConfirmDeleteDialog({state,close,setInput,confirm,dark}:{state:{open:bo
 /* ================================================================
    SEED DATA
    ================================================================ */
-const SU:User[]=[{id:"u1",email:"admin@lims.com",firstName:"Sarah",lastName:"Chen",role:"SUPER_ADMIN",pwdHash:"admin123",createdAt:"2026-03-01 00:00"},{id:"u2",email:"lab@lims.com",firstName:"James",lastName:"Wilson",role:"STAFF",pwdHash:"lab123",createdAt:"2026-03-01 00:00"},{id:"u3",email:"manager@lims.com",firstName:"Maria",lastName:"Garcia",role:"ADMIN",pwdHash:"mgr123",createdAt:"2026-03-01 00:00"}];
+// Phase 2.3.e: pwdHash dropped from the User shape. Passwords are managed
+// by Supabase Auth (auth.users.encrypted_password); the public.users.pwd_hash
+// column is dropped by the migration in seed_demo_data.sql. SU is now only
+// used as a "fresh install with no Supabase" fallback for the localStorage
+// demo path — the published demo accounts are kept here as profile stubs
+// for that path; real authentication still requires Supabase Auth.
+const SU:User[]=[{id:"u1",email:"admin@lims.com",firstName:"Sarah",lastName:"Chen",role:"SUPER_ADMIN",createdAt:"2026-03-01 00:00"}];
 const SC:COC[]=[{id:"c1",cocNumber:"COC-2026-001",projectName:"Calgary Water Quality",reportToName:"City of Calgary",reportToEmail:"water@calgary.ca",cocDate:"2026-03-10",specialInstructions:"Rush - priority",createdBy:"u1",createdAt:"2026-03-10 09:00",cocStatus:"IN_PROGRESS"},{id:"c2",cocNumber:"COC-2026-002",projectName:"Bow River Study",reportToName:"Alberta Environment",reportToEmail:"env@alberta.ca",cocDate:"2026-03-11",specialInstructions:"",createdBy:"u3",createdAt:"2026-03-11 14:30",cocStatus:"IN_PROGRESS"},{id:"c3",cocNumber:"COC-2026-003",projectName:"Fish Creek Park Monitoring",reportToName:"Parks Canada",reportToEmail:"parks@canada.ca",cocDate:"2026-03-13",specialInstructions:"Monthly routine",createdBy:"u1",createdAt:"2026-03-13 08:00",cocStatus:"IN_PROGRESS"}];
 const SS:Sample[]=[{id:"s1",cocId:"c1",sampleId:"CWQ-001",samplingPoint:"Glenmore Reservoir Inlet",matrix:"Water",sampledTime:"2026-03-09 08:00",initialAmount:500,amountUnit:"mL"},{id:"s2",cocId:"c1",sampleId:"CWQ-002",samplingPoint:"Bearspaw Dam",matrix:"Water",sampledTime:"2026-03-09 10:30",initialAmount:500,amountUnit:"mL"},{id:"s3",cocId:"c2",sampleId:"BRS-001",samplingPoint:"Bow River km 45",matrix:"Water",sampledTime:"2026-03-10 07:00",initialAmount:1000,amountUnit:"mL"},{id:"s4",cocId:"c3",sampleId:"FCP-001",samplingPoint:"Fish Creek Bridge",matrix:"Water",sampledTime:"2026-03-12 09:00",initialAmount:500,amountUnit:"mL"}];
 const STT:TestR[]=[{id:"t1",sampleId:"s1",testType:"ICP",status:"COMPLETED"},{id:"t2",sampleId:"s1",testType:"IC",status:"COMPLETED"},{id:"t3",sampleId:"s1",testType:"pH-Conductivity",status:"COMPLETED"},{id:"t4",sampleId:"s1",testType:"Alkalinity",status:"PENDING"},{id:"t5",sampleId:"s2",testType:"ICP",status:"PENDING"},{id:"t6",sampleId:"s3",testType:"ICP",status:"COMPLETED"},{id:"t7",sampleId:"s3",testType:"IC",status:"PENDING"},{id:"t8",sampleId:"s4",testType:"pH-Conductivity",status:"PENDING"},{id:"t9",sampleId:"s4",testType:"ICP",status:"PENDING"}];
@@ -781,10 +787,6 @@ export default function App(){
         }}/></TabsContent>}
 
       {user.role!=="STAFF"&&<TabsContent className="lims-fadein" value="user"><UserPg users={users} me={user}
-        onCreate={async u=>{
-          if(isSupabaseConfigured){try{await createUser(u);}catch(err){console.error("[lims] createUser failed:",err);notify("Cloud save failed — user not created","err");return;}}
-          setUsers(p=>[...p,u]);log("INSERT","user",u.id,"",u.email);notify("User created");
-        }}
         onRole={async(uid,or,nr)=>{
           if(isSupabaseConfigured){try{await updateUser(uid,{role:nr as User["role"]});}catch(err){console.error("[lims] updateUser(role) failed:",err);notify("Cloud save failed — role not changed","err");return;}}
           setUsers(p=>p.map(u=>u.id===uid?{...u,role:nr as User["role"]}:u));log("UPDATE","user",uid,"role="+or,"role="+nr);notify("Role updated");
@@ -2271,10 +2273,10 @@ function ReportPg({cocs,samples,tests,results,users}:{cocs:COC[];samples:Sample[
 /* ================================================================
    USERS
    ================================================================ */
-function UserPg({users,me,onCreate,onRole,onEditUser,onDeactivate,onResetSystem}:{users:User[];me:User;onCreate:(u:User)=>void;onRole:(uid:string,or:string,nr:string)=>void;onEditUser:(uid:string,upd:Partial<User>)=>void;onDeactivate:(uid:string)=>void;onResetSystem:()=>void}){
-  const{dark}=useCtx();const t=cx(dark);const[f,sF]=useState({e:"",fn:"",ln:"",pw:"",r:"STAFF"});
+function UserPg({users,me,onRole,onEditUser,onDeactivate,onResetSystem}:{users:User[];me:User;onRole:(uid:string,or:string,nr:string)=>void;onEditUser:(uid:string,upd:Partial<User>)=>void;onDeactivate:(uid:string)=>void;onResetSystem:()=>void}){
+  const{dark}=useCtx();const t=cx(dark);
   const[editU,setEditU]=useState<User|null>(null);
-  const[ef,setEf]=useState({fn:"",ln:"",e:"",pw:""});
+  const[ef,setEf]=useState({fn:"",ln:"",e:""});
   const del=useConfirmDelete();
   const activeUsers=users.filter(u=>(u.isActive!==false)&&(me.role==="SUPER_ADMIN"||u.role!=="SUPER_ADMIN"));
   const deactivatedUsers=users.filter(u=>u.isActive===false);
@@ -2282,19 +2284,34 @@ function UserPg({users,me,onCreate,onRole,onEditUser,onDeactivate,onResetSystem}
 
   return(<div className="space-y-6"><div className="flex items-center justify-between flex-wrap gap-3"><div><h2 className="text-xl font-semibold">Users</h2><p className={`text-sm ${t.sub}`}>Manage accounts</p></div>
     <div className="flex gap-2">
-    <Dialog><DialogTrigger asChild><Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white lims-btn-press text-xs h-8">+ New</Button></DialogTrigger><DialogContent className={t.dlg}><DialogHeader><DialogTitle className="text-base font-semibold">Create user</DialogTitle><DialogDescription className="text-sm text-gray-500">Add a new account</DialogDescription></DialogHeader><div className="space-y-3 py-2"><div className="grid grid-cols-2 gap-3"><div className="space-y-1"><Label className={`text-xs ${t.sub}`}>First</Label><Input className={`text-sm h-9 ${t.inp}`} value={f.fn} onChange={e=>sF(p=>({...p,fn:e.target.value}))}/></div><div className="space-y-1"><Label className={`text-xs ${t.sub}`}>Last</Label><Input className={`text-sm h-9 ${t.inp}`} value={f.ln} onChange={e=>sF(p=>({...p,ln:e.target.value}))}/></div></div><div className="space-y-1"><Label className={`text-xs ${t.sub}`}>Email</Label><Input className={`text-sm h-9 ${t.inp}`} value={f.e} onChange={e=>sF(p=>({...p,e:e.target.value}))}/></div><div className="space-y-1"><Label className={`text-xs ${t.sub}`}>Password</Label><Input className={`text-sm h-9 ${t.inp}`} value={f.pw} onChange={e=>sF(p=>({...p,pw:e.target.value}))}/></div><div className="space-y-1"><Label className={`text-xs ${t.sub}`}>Role</Label><Select value={f.r} onValueChange={v=>sF(p=>({...p,r:v}))}><SelectTrigger className={`text-sm h-9 ${t.sel}`}><SelectValue/></SelectTrigger><SelectContent className={t.sc}><SelectItem value="STAFF" className="text-xs">STAFF</SelectItem><SelectItem value="ADMIN" className="text-xs">ADMIN</SelectItem>{me.role==="SUPER_ADMIN"&&<SelectItem value="SUPER_ADMIN" className="text-xs">SUPER_ADMIN</SelectItem>}</SelectContent></Select></div></div><DialogFooter><DialogClose asChild><Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white lims-btn-press text-xs h-8" onClick={()=>{if(!f.e)return;onCreate({id:gid(),email:f.e,firstName:f.fn,lastName:f.ln,role:f.r as User["role"],pwdHash:f.pw,createdAt:now(),isActive:true});sF({e:"",fn:"",ln:"",pw:"",r:"STAFF"})}}>Create</Button></DialogClose></DialogFooter></DialogContent></Dialog>
+    {/* Phase 2.3.c: the old client-side "+ New" form INSERTed directly into public.users.
+        After Phase 2.3.d turned on RLS (users_insert WITH CHECK (false), since signup
+        must go through auth.users + the on_auth_user_created trigger), that path is
+        blocked at the DB layer. This dialog explains the new two-step flow until a
+        Phase 2.3.c2 Edge Function automates it. */}
+    <Dialog><DialogTrigger asChild><Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white lims-btn-press text-xs h-8">+ Invite</Button></DialogTrigger>
+      <DialogContent className={t.dlg}>
+        <DialogHeader><DialogTitle className="text-base font-semibold">Invite a new user</DialogTitle><DialogDescription className="text-sm text-gray-500">Two steps; happens outside this app for now.</DialogDescription></DialogHeader>
+        <div className="space-y-3 py-2 text-sm">
+          <div><div className="font-medium mb-1">1. Create the account in Supabase</div><div className={`${t.sub} text-xs leading-relaxed`}>Open your Supabase project → Authentication → Users → Add user. Set the email and a temporary password, and tick "Auto Confirm User" so the invitee can sign in immediately.</div></div>
+          <div><div className="font-medium mb-1">2. Set name and role here</div><div className={`${t.sub} text-xs leading-relaxed`}>On the new user's first sign-in, a public.users row is auto-created by the on_auth_user_created trigger with empty name fields and role <code className="text-[10px]">STAFF</code>. Use the Edit pencil / role dropdown in the table below to set the real values.</div></div>
+          <div className={`text-xs ${t.mut} pt-2 border-t ${dark?"border-[#2a3346]":"border-gray-200"}`}>Phase 2.3.c2 will replace this with an in-app invite-email flow backed by a Supabase Edge Function.</div>
+        </div>
+        <DialogFooter><DialogClose asChild><Button size="sm" variant="outline" className="text-xs h-8">Got it</Button></DialogClose></DialogFooter>
+      </DialogContent>
+    </Dialog>
     {me.role==="SUPER_ADMIN"&&<Button size="sm" variant="outline" className="text-xs h-8 text-red-500 border-red-300 hover:bg-red-50" onClick={()=>del.requestDelete("Reset System","Remove ALL data and users (except your account). This cannot be undone.",onResetSystem)}>Reset System</Button>}
     </div></div>
 
     {/* Edit User Dialog */}
     <Dialog open={!!editU} onOpenChange={o=>!o&&setEditU(null)}>
-      <DialogContent className={`max-w-sm ${t.dlg}`}><DialogHeader><DialogTitle className="text-base font-semibold">Edit User</DialogTitle><DialogDescription className="text-sm text-gray-500">Update account details. Leave password blank to keep current.</DialogDescription></DialogHeader>
+      <DialogContent className={`max-w-sm ${t.dlg}`}><DialogHeader><DialogTitle className="text-base font-semibold">Edit User</DialogTitle><DialogDescription className="text-sm text-gray-500">Update profile fields. Password resets go through Supabase Auth — see note below.</DialogDescription></DialogHeader>
         <div className="space-y-3 py-2">
           <div className="grid grid-cols-2 gap-3"><div className="space-y-1"><Label className={`text-xs ${t.sub}`}>First Name</Label><Input className={`text-sm h-9 ${t.inp}`} value={ef.fn} onChange={e=>setEf(p=>({...p,fn:e.target.value}))}/></div><div className="space-y-1"><Label className={`text-xs ${t.sub}`}>Last Name</Label><Input className={`text-sm h-9 ${t.inp}`} value={ef.ln} onChange={e=>setEf(p=>({...p,ln:e.target.value}))}/></div></div>
           <div className="space-y-1"><Label className={`text-xs ${t.sub}`}>Email</Label><Input className={`text-sm h-9 ${t.inp}`} value={ef.e} onChange={e=>setEf(p=>({...p,e:e.target.value}))}/></div>
-          <div className="space-y-1"><Label className={`text-xs ${t.sub}`}>New Password (optional)</Label><Input className={`text-sm h-9 ${t.inp}`} type="password" placeholder="Leave blank to keep current" value={ef.pw} onChange={e=>setEf(p=>({...p,pw:e.target.value}))}/></div>
+          <div className={`text-xs ${t.mut} leading-relaxed border-t pt-2 ${dark?"border-[#2a3346]":"border-gray-200"}`}>Phase 2.3.e dropped <code>pwd_hash</code> from the schema — passwords now live in <code>auth.users</code>. To reset a user's password, use the Supabase Auth dashboard (or wait for the Phase 2.3.f password-reset email button).</div>
         </div>
-        <DialogFooter><Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white lims-btn-press text-xs h-8" onClick={()=>{if(editU){const upd:Partial<User>={firstName:ef.fn,lastName:ef.ln,email:ef.e};if(ef.pw)upd.pwdHash=ef.pw;onEditUser(editU.id,upd);setEditU(null)}}}>Save</Button></DialogFooter>
+        <DialogFooter><Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white lims-btn-press text-xs h-8" onClick={()=>{if(editU){onEditUser(editU.id,{firstName:ef.fn,lastName:ef.ln,email:ef.e});setEditU(null)}}}>Save</Button></DialogFooter>
       </DialogContent>
     </Dialog>
 
@@ -2305,7 +2322,7 @@ function UserPg({users,me,onCreate,onRole,onEditUser,onDeactivate,onResetSystem}
         <TableCell><Badge variant="outline" className={`text-xs ${u.role==="SUPER_ADMIN"?t.bsa:u.role==="ADMIN"?t.bad:t.bst}`}>{u.role}</Badge></TableCell>
         <TableCell>{canEdit?<Select value={u.role} onValueChange={v=>onRole(u.id,u.role,v)}><SelectTrigger className={`text-sm h-8 w-36 ${t.sel}`}><SelectValue/></SelectTrigger><SelectContent className={t.sc}><SelectItem value="STAFF" className="text-xs">STAFF</SelectItem><SelectItem value="ADMIN" className="text-xs">ADMIN</SelectItem>{me.role==="SUPER_ADMIN"&&<SelectItem value="SUPER_ADMIN" className="text-xs">SUPER_ADMIN</SelectItem>}</SelectContent></Select>:u.id===me.id?<span className={`text-xs ${t.mut}`}>You</span>:<span className={`text-xs ${t.mut}`}>No permission</span>}</TableCell>
         <TableCell>{me.role==="SUPER_ADMIN"&&<div className="flex gap-1">
-          <button className={`text-xs px-2 py-1 rounded border transition ${dark?"border-[#2a3346] hover:bg-[#1e2836] text-blue-400":"border-gray-200 hover:bg-gray-50 text-blue-600"}`} onClick={()=>{setEditU(u);setEf({fn:u.firstName,ln:u.lastName,e:u.email,pw:""})}}>Edit</button>
+          <button className={`text-xs px-2 py-1 rounded border transition ${dark?"border-[#2a3346] hover:bg-[#1e2836] text-blue-400":"border-gray-200 hover:bg-gray-50 text-blue-600"}`} onClick={()=>{setEditU(u);setEf({fn:u.firstName,ln:u.lastName,e:u.email})}}>Edit</button>
           {u.id!==me.id&&<button className={`text-xs px-2 py-1 rounded border transition ${dark?"border-red-900 hover:bg-red-950/40 text-red-400":"border-red-200 hover:bg-red-50 text-red-500"}`} onClick={()=>del.requestDelete("Deactivate User",`Deactivate ${u.firstName} ${u.lastName}? They will no longer be able to log in. All their data and audit records are preserved.`,()=>onDeactivate(u.id))}>Deactivate</button>}
         </div>}</TableCell>
       </TableRow>})}</TableBody></Table></CardContent></Card>

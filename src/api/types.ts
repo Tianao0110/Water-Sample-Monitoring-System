@@ -11,7 +11,6 @@ export interface User {
   firstName: string;
   lastName: string;
   role: Role;
-  pwdHash: string;
   createdAt: string;
   isActive?: boolean;
 }
