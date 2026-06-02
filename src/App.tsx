@@ -23,7 +23,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
 import {
-  listUsers, listMethods, listMethodParams, syncMethods, syncMethodParams, createUser, updateUser,
+  listUsers, listMethods, listMethodParams, syncMethods, syncMethodParams, createUser, updateUser, findUserByEmail,
   listCocs, createCoc, updateCoc,
   listSamples, insertSamples, updateSampleAmount,
   listTests, insertTests, updateTest, deleteTest,
@@ -31,7 +31,7 @@ import {
   listAuditLogs, insertAuditLog,
   listNotifications, insertNotification, markNotificationRead, markAllNotificationsRead,
 } from "@/api";
-import { isSupabaseConfigured } from "@/lib/supabase";
+import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 
 /* ================================================================
    TYPES — aligned with lims_schema.sql for future DB migration
@@ -385,6 +385,12 @@ export default function App(){
   const saved=loadLS();
   const[dark,setDark]=useState(saved?.dark??false);
   const[user,setUser]=useState<User|null>(null);
+  // True until the Supabase auth subscription has decided the initial state
+  // (either: there's a live session → look up the profile and set `user`;
+  //  or: no session → the LoginPg is shown). Without this gate the app
+  //  would flicker the LoginPg for one render on every page load that had
+  //  a valid refresh token.
+  const[authLoading,setAuthLoading]=useState(isSupabaseConfigured);
   const[users,setUsers]=useState(saved?.users??SU);const[cocs,setCocs]=useState(saved?.cocs??SC);const[samples,setSamples]=useState(saved?.samples??SS);
   const[tests,setTests]=useState(saved?.tests??STT);const[results,setResults]=useState(saved?.results??SRR);const[audit,setAudit]=useState(saved?.audit??SAU);
   const[notifs,setNotifs]=useState(saved?.notifs??SN);
@@ -438,6 +444,66 @@ export default function App(){
     })();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
+
+  // Supabase Auth subscription. On mount: pull the existing session (if a
+  // refresh token cookie survived the last visit) and turn it into a
+  // public.users profile via findUserByEmail. After mount: re-run that
+  // bridge whenever Supabase fires SIGNED_IN, and clear `user` on
+  // SIGNED_OUT. The component never calls setUser() directly from the
+  // login form anymore — the form just hands credentials to Supabase
+  // and lets this subscription drive the state machine.
+  //
+  // Defensive: if findUserByEmail returns null (an auth.users row with no
+  // matching public.users — should not happen because of the trigger
+  // installed in Phase 2.3.a, but possible if the trigger was dropped or
+  // a row was manually deleted), we sign the session right back out so
+  // the user lands on the LoginPg with a clear error rather than a
+  // half-broken app.
+  useEffect(()=>{
+    if(!isSupabaseConfigured)return;
+    let cancelled=false;
+    const resolveProfile=async(email:string|undefined|null)=>{
+      if(!email){if(!cancelled)setUser(null);return;}
+      try{
+        const profile=await findUserByEmail(email);
+        if(cancelled)return;
+        if(!profile){
+          console.error("[lims] auth session has no matching public.users row for",email,"— signing out");
+          await supabase.auth.signOut().catch(()=>{});
+          setUser(null);
+          return;
+        }
+        if(profile.isActive===false){
+          console.warn("[lims] account",email,"is deactivated — signing out");
+          await supabase.auth.signOut().catch(()=>{});
+          setUser(null);
+          return;
+        }
+        setUser(profile);
+      }catch(err){
+        console.error("[lims] profile lookup failed:",err);
+        if(!cancelled)setUser(null);
+      }
+    };
+    // Initial session check on mount.
+    supabase.auth.getSession().then(async({data:{session}})=>{
+      await resolveProfile(session?.user?.email);
+      if(!cancelled)setAuthLoading(false);
+    }).catch(err=>{
+      console.error("[lims] getSession failed:",err);
+      if(!cancelled)setAuthLoading(false);
+    });
+    // Live updates: SIGNED_IN after a successful LoginPg submit; SIGNED_OUT
+    // after the Sign Out button or session expiry; TOKEN_REFRESHED on the
+    // hourly auto-refresh (no UI change needed there).
+    const{data:{subscription}}=supabase.auth.onAuthStateChange((event,session)=>{
+      if(event==="SIGNED_IN")resolveProfile(session?.user?.email);
+      else if(event==="SIGNED_OUT")setUser(null);
+    });
+    return()=>{cancelled=true;subscription.unsubscribe();};
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[]);
+
   const[bellOpen,setBellOpen]=useState(false);
   const[sendDlg,setSendDlg]=useState(false);
   const[toast,setToast]=useState<{m:string;t:"ok"|"err"}|null>(null);
@@ -523,7 +589,8 @@ export default function App(){
 
   const goSample=(sid:string)=>{const s=samples.find(x=>x.id===sid);setFocusSample(sid);setFocusCoc(s?.cocId||"");setTab("test")};
 
-  if(!user)return<Tc.Provider value={ctxVal}><LoginPg users={users} onLogin={setUser}/></Tc.Provider>;
+  if(authLoading)return<Tc.Provider value={ctxVal}><div className={`min-h-screen flex items-center justify-center ${cx(dark).pg}`}><div className={`text-sm ${cx(dark).sub}`}>Loading…</div></div></Tc.Provider>;
+  if(!user)return<Tc.Provider value={ctxVal}><LoginPg/></Tc.Provider>;
 
   // Notifications visible to current user
   const myNotifs=notifs.filter(n=>n.recipientId===null||n.recipientId===user.id);
@@ -555,7 +622,7 @@ export default function App(){
           </button>
           {bellOpen&&<NotifPanel notifs={bellNotifs} users={users} t={t} dark={dark} me={user} onRead={nid=>{markRead(nid);const n=myNotifs.find(x=>x.id===nid);if(n?.linkTo){setTab(n.linkTo);setBellOpen(false)}}} onMarkAll={markAllRead} onSend={()=>{setSendDlg(true);setBellOpen(false)}}/>}
         </div>
-        <button onClick={()=>setDark(d=>!d)} className={`p-2 rounded-lg transition ${dark?"hover:bg-[#1e2836] text-gray-400":"hover:bg-gray-100 text-gray-500"}`}>{dark?<SunI/>:<MnI/>}</button><Separator orientation="vertical" className={`h-6 ${t.sp}`}/><div className="text-right hidden sm:block"><div className="text-xs font-medium">{user.firstName} {user.lastName}</div><div className={`text-xs ${t.sub}`}>{user.role}</div></div><Button variant="ghost" size="sm" className={`text-xs ${t.sub}`} onClick={()=>setUser(null)}>Sign Out</Button></div>
+        <button onClick={()=>setDark(d=>!d)} className={`p-2 rounded-lg transition ${dark?"hover:bg-[#1e2836] text-gray-400":"hover:bg-gray-100 text-gray-500"}`}>{dark?<SunI/>:<MnI/>}</button><Separator orientation="vertical" className={`h-6 ${t.sp}`}/><div className="text-right hidden sm:block"><div className="text-xs font-medium">{user.firstName} {user.lastName}</div><div className={`text-xs ${t.sub}`}>{user.role}</div></div><Button variant="ghost" size="sm" className={`text-xs ${t.sub}`} onClick={async()=>{await supabase.auth.signOut().catch(err=>console.error("[lims] signOut failed:",err));}}>Sign Out</Button></div>
     </div></nav>
 
     {/* Send Notification Dialog (ADMIN/SUPER_ADMIN) */}
@@ -788,16 +855,28 @@ export default function App(){
 /* ================================================================
    LOGIN
    ================================================================ */
-function LoginPg({users,onLogin}:{users:User[];onLogin:(u:User)=>void}){
-  const{dark,toggle}=useCtx();const t=cx(dark);const[e,sE]=useState("");const[p,sP]=useState("");const[err,sErr]=useState("");
-  const go=()=>{const u=users.find(x=>x.email===e);if(!u){sErr("User not found");return}if(u.isActive===false){sErr("Account deactivated. Contact administrator.");return}if(u.pwdHash!==p){sErr("Wrong password");return}onLogin(u)};
+function LoginPg(){
+  const{dark,toggle}=useCtx();const t=cx(dark);const[e,sE]=useState("");const[p,sP]=useState("");const[err,sErr]=useState("");const[busy,sBusy]=useState(false);
+  // Hand the credentials to Supabase Auth. Success drives App.tsx's
+  // onAuthStateChange listener, which fetches the public.users profile
+  // and flips the `user` state — this component just unblocks.
+  // The "Account deactivated" check that used to live in the old
+  // local-array lookup now happens in resolveProfile() upstream.
+  const go=async()=>{
+    if(!isSupabaseConfigured){sErr("Supabase not configured — set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.");return;}
+    if(!e||!p){sErr("Email and password required");return;}
+    sBusy(true);sErr("");
+    const{error}=await supabase.auth.signInWithPassword({email:e.trim(),password:p});
+    sBusy(false);
+    if(error)sErr(error.message);
+  };
   return(<div className={`min-h-screen flex items-center justify-center p-4 ${t.pg}`}><Card className={`w-full max-w-sm ${t.lc}`}><CardHeader className="text-center pb-2"><div className="flex justify-end -mt-2 -mr-2"><button onClick={toggle} className={`p-2 rounded-lg ${dark?"hover:bg-[#1e2836] text-gray-400":"hover:bg-gray-100 text-gray-500"}`}>{dark?<SunI/>:<MnI/>}</button></div><img src={APP_LOGO} alt="LIMS" className="h-20 w-auto mx-auto mb-3"/><CardDescription className={`text-xs ${t.sub}`}>Laboratory Information Management System</CardDescription></CardHeader>
   <CardContent className="space-y-4 pt-2">
     {err&&<Alert className={dark?"border-red-800 bg-red-950":"border-red-200 bg-red-50"}><AlertDescription className={`text-xs ${dark?"text-red-300":"text-red-600"}`}>{err}</AlertDescription></Alert>}
-    <div className="space-y-1.5"><Label className={`text-xs ${t.sub}`}>Email</Label><Input className={`text-sm h-9 ${t.inp}`} placeholder="admin@lims.com" value={e} onChange={x=>{sE(x.target.value);sErr("")}}/></div>
-    <div className="space-y-1.5"><Label className={`text-xs ${t.sub}`}>Password</Label><Input className={`text-sm h-9 ${t.inp}`} type="password" placeholder="admin123" value={p} onChange={x=>{sP(x.target.value);sErr("")}} onKeyDown={x=>x.key==="Enter"&&go()}/></div>
-    <Button className="w-full bg-teal-600 hover:bg-teal-700 text-white lims-btn-press h-10" onClick={go}>Sign In</Button>
-    <Separator className={t.sp}/><div className={`text-xs space-y-0.5 ${t.mut}`}><div className={`font-medium mb-1 ${t.sub}`}>Demo:</div><div>admin@lims.com / admin123</div><div>lab@lims.com / lab123</div><div>manager@lims.com / mgr123</div></div>
+    <div className="space-y-1.5"><Label className={`text-xs ${t.sub}`}>Email</Label><Input className={`text-sm h-9 ${t.inp}`} placeholder="admin@lims.com" value={e} onChange={x=>{sE(x.target.value);sErr("")}} disabled={busy}/></div>
+    <div className="space-y-1.5"><Label className={`text-xs ${t.sub}`}>Password</Label><Input className={`text-sm h-9 ${t.inp}`} type="password" placeholder="admin123" value={p} onChange={x=>{sP(x.target.value);sErr("")}} onKeyDown={x=>x.key==="Enter"&&!busy&&go()} disabled={busy}/></div>
+    <Button className="w-full bg-teal-600 hover:bg-teal-700 text-white lims-btn-press h-10" onClick={go} disabled={busy}>{busy?"Signing in…":"Sign In"}</Button>
+    <Separator className={t.sp}/><div className={`text-xs space-y-0.5 ${t.mut}`}><div className={`font-medium mb-1 ${t.sub}`}>Demo:</div><div>admin@lims.com / admin123</div><div className="opacity-70">(other accounts created via admin invite)</div></div>
   </CardContent></Card></div>);
 }
 

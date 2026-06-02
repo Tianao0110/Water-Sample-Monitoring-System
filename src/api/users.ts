@@ -42,6 +42,24 @@ export async function listUsers(): Promise<User[]> {
   return (data as UserRow[] | null ?? []).map(fromRow);
 }
 
+// Look up the profile row for a freshly-authenticated session, keyed by
+// the email from Supabase's auth.users (which is what the user typed at
+// the login form). Returns null if there is no matching public.users
+// row — Phase 2.3.b's auth subscription treats that as "profile missing,
+// sign the session back out" rather than dropping the user into a half-
+// configured app. Uses maybeSingle() so the call distinguishes "no row"
+// (return null) from "two rows" (throw — should never happen because
+// email is UNIQUE in the schema).
+export async function findUserByEmail(email: string): Promise<User | null> {
+  const { data, error } = await supabase
+    .from('users')
+    .select('*')
+    .eq('email', email)
+    .maybeSingle();
+  if (error) throw error;
+  return data ? fromRow(data as UserRow) : null;
+}
+
 // Write side — translate camelCase back to snake_case row shape.
 function toRow(u: User): UserRow {
   return {

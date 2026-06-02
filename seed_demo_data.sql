@@ -20,10 +20,21 @@
 BEGIN;
 
 -- ---------- USERS ----------
+-- Single default demo account: admin@lims.com (SUPER_ADMIN).
+-- All other accounts are intended to be provisioned via the in-app
+-- admin invite flow once Phase 2.3 (Supabase Auth) is live — the
+-- earlier 3-account demo seed (lab/manager) was dropped because
+-- publishing those credentials in README invited anyone reading
+-- the repo to log in as STAFF/ADMIN.
+--
+-- pwd_hash is left as an empty string here — once Phase 2.3 is in
+-- place, public.users.pwd_hash is no longer consulted at login
+-- (Supabase auth.users owns passwords) and the column is slated
+-- for removal in Phase 2.3.e cleanup. The ON CONFLICT (email)
+-- preserves whatever this row looks like if a fresh trigger run
+-- ever tries to re-create it from a new auth.users insert.
 INSERT INTO users (id, email, first_name, last_name, pwd_hash, role, is_active, created_at) VALUES
-  ('u1', 'admin@lims.com',   'Sarah', 'Chen',   'admin123', 'SUPER_ADMIN', TRUE, '2026-03-01 00:00:00'),
-  ('u2', 'lab@lims.com',     'James', 'Wilson', 'lab123',   'STAFF',       TRUE, '2026-03-01 00:00:00'),
-  ('u3', 'manager@lims.com', 'Maria', 'Garcia', 'mgr123',   'ADMIN',       TRUE, '2026-03-01 00:00:00')
+  ('u1', 'admin@lims.com', 'Sarah', 'Chen', '', 'SUPER_ADMIN', TRUE, '2026-03-01 00:00:00')
 ON CONFLICT (id) DO NOTHING;
 
 -- ---------- ANALYTICAL METHODS ----------

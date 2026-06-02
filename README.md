@@ -38,13 +38,13 @@ LIMS is an information management system for water quality analysis laboratories
 
 ## Login & Accounts
 
-### Demo Accounts
+### Default Demo Account
 
 | Email | Password | Role |
 |-------|----------|------|
 | admin@lims.com | admin123 | SUPER_ADMIN |
-| manager@lims.com | mgr123 | ADMIN |
-| lab@lims.com | lab123 | STAFF |
+
+This is the only out-of-the-box account. From v2.3 onward, login is backed by Supabase Auth, and additional users (ADMIN / STAFF) are created via the in-app **Users → + Invite** flow (admin-only). The previous `lab@lims.com` and `manager@lims.com` demo accounts were removed because publishing their credentials in this README invited anyone reading the repo to log in as STAFF / ADMIN.
 
 ### How to Log In
 
@@ -55,7 +55,7 @@ LIMS is an information management system for water quality analysis laboratories
 
 ### Signing Out
 
-Click **Sign Out** in the top-right corner.
+Click **Sign Out** in the top-right corner. This calls `supabase.auth.signOut()` and clears the session everywhere — closing the browser without signing out keeps you logged in until the refresh token expires.
 
 ---
 
