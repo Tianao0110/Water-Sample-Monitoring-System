@@ -470,12 +470,14 @@ export default function App(){
         if(!profile){
           console.error("[lims] auth session has no matching public.users row for",email,"— signing out");
           await supabase.auth.signOut().catch(()=>{});
+          if(cancelled)return;
           setUser(null);
           return;
         }
         if(profile.isActive===false){
           console.warn("[lims] account",email,"is deactivated — signing out");
           await supabase.auth.signOut().catch(()=>{});
+          if(cancelled)return;
           setUser(null);
           return;
         }
@@ -864,9 +866,12 @@ function LoginPg(){
   // local-array lookup now happens in resolveProfile() upstream.
   const go=async()=>{
     if(!isSupabaseConfigured){sErr("Supabase not configured — set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.");return;}
-    if(!e||!p){sErr("Email and password required");return;}
+    // Trim before validating so a whitespace-only email is caught by the
+    // empty-input guard rather than landing on Supabase as an empty string.
+    const email=e.trim();
+    if(!email||!p){sErr("Email and password required");return;}
     sBusy(true);sErr("");
-    const{error}=await supabase.auth.signInWithPassword({email:e.trim(),password:p});
+    const{error}=await supabase.auth.signInWithPassword({email,password:p});
     sBusy(false);
     if(error)sErr(error.message);
   };
