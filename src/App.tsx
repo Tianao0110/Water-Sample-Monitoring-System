@@ -31,6 +31,7 @@ import {
   listResults, insertResults, amendResult,
   listAuditLogs, insertAuditLog,
   listNotifications, insertNotification, markNotificationRead, markAllNotificationsRead,
+  isFriendlyError,
 } from "@/api";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 
@@ -41,8 +42,8 @@ import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 interface User{id:string;email:string;firstName:string;lastName:string;role:"SUPER_ADMIN"|"ADMIN"|"STAFF";createdAt:string;isActive?:boolean}
 interface COC{id:string;cocNumber:string;projectName:string;reportToName:string;reportToEmail:string;cocDate:string;specialInstructions:string;createdBy:string;createdAt:string;cocStatus:"IN_PROGRESS"|"UNDER_REVIEW"|"FINAL"}
 interface Sample{id:string;cocId:string;sampleId:string;samplingPoint:string;matrix:string;sampledTime:string;initialAmount?:number;amountUnit?:string}
-interface TestR{id:string;sampleId:string;testType:string;status:"PENDING"|"COMPLETED"|"VOIDED";methodId?:string;methodNameSnapshot?:string;methodVersionSnapshot?:number;createdAt?:string;voidedBy?:string;voidedAt?:string;voidReason?:string;amountUsed?:number;claimedBy?:string;claimedAt?:string}
-interface Result{id:string;testId:string;paramName:string;value:string;unit:string;originalValue?:string;amendedAt?:string;amendedBy?:string;amendmentReason?:string;guidelineValueSnapshot?:number;guidelineOpSnapshot?:string;createdAt?:string}
+interface TestR{id:string;sampleId:string;testType:string;status:"PENDING"|"COMPLETED"|"VOIDED";methodId?:string;methodNameSnapshot?:string;methodVersionSnapshot?:number;createdAt?:string;voidedBy?:string;voidedAt?:string;voidReason?:string;amountUsed?:number;claimedBy?:string;claimedAt?:string;recordVersion?:number}
+interface Result{id:string;testId:string;paramName:string;value:string;unit:string;originalValue?:string;amendedAt?:string;amendedBy?:string;amendmentReason?:string;guidelineValueSnapshot?:number;guidelineOpSnapshot?:string;createdAt?:string;recordVersion?:number}
 interface AuditLog{id:string;userId:string;action:string;tableName:string;recordId:string;oldValue:string;newValue:string;createdAt:string}
 interface Notification{id:string;type:"framework"|"announcement"|"exceedance"|"completed"|"role";title:string;message:string;recipientId:string|null;senderId:string;isRead:boolean;createdAt:string;linkTo?:string}
 interface AnalyticalMethod{id:string;name:string;description:string;version:number;isArchived:boolean;createdBy:string;createdAt:string;updatedAt:string}
@@ -536,10 +537,19 @@ export default function App(){
   // user and return false so the caller skips its setState. When Supabase
   // isn't configured this is a no-op that returns true (falls back to the
   // localStorage-only path). Keeps every Supabase-wired handler readable.
+  // Phase 3.1 — recognised friendly errors (StaleWriteError /
+  // FinalizedCocError / DuplicateResultError) carry their own user-facing
+  // message; surface it verbatim so the user knows whether to refresh,
+  // wait, or de-finalize the COC, rather than the generic fallback.
   const tryWrite=async(op:()=>Promise<void>,label:string):Promise<boolean>=>{
     if(!isSupabaseConfigured)return true;
     try{await op();return true;}
-    catch(err){console.error(`[lims] ${label} failed:`,err);notify(`Cloud save failed — ${label}`,"err");return false;}
+    catch(err){
+      console.error(`[lims] ${label} failed:`,err);
+      if(isFriendlyError(err))notify(err.message,"err");
+      else notify(`Cloud save failed — ${label}`,"err");
+      return false;
+    }
   };
   // Lenient cloud audit: failure here is logged but never blocks the
   // primary handler that called us. A transient audit-table outage
@@ -700,13 +710,18 @@ export default function App(){
       {/* Results — focused or grouped */}
       <TabsContent className="lims-fadein" value="test"><TestPg cocs={cocs} samples={samples} tests={tests} results={results} users={users} currentUser={user} methods={methods} methodParams={methodParams} notify={notify}
         onInput={async(tid,rs,amtUsed)=>{
-          // TODO(phase 3.1): insertResults + updateTest are not atomic; an RPC
-          // wrapper alongside optimistic concurrency lands the proper fix.
+          // TODO(phase 3.1++): insertResults + updateTest are not atomic; even with
+          // optimistic concurrency landed below, a transient failure between them
+          // can leave the test PENDING with partial results. Wrapping both in a
+          // single Postgres RPC is the proper fix; out of scope for 3.1.
+          const cur=tests.find(x=>x.id===tid);
+          const expectedVersion=cur?.recordVersion??1;
           if(!(await tryWrite(async()=>{
             await insertResults(rs);
-            await updateTest(tid,{status:"COMPLETED",...(amtUsed?{amountUsed:amtUsed}:{})});
+            await updateTest(tid,{status:"COMPLETED",...(amtUsed?{amountUsed:amtUsed}:{})},expectedVersion);
           },"submit results")))return;
-          setResults(p=>[...p,...rs]);setTests(p=>p.map(x=>x.id===tid?{...x,status:"COMPLETED" as const,amountUsed:amtUsed||x.amountUsed}:x));
+          setResults(p=>[...p,...rs]);
+          setTests(p=>p.map(x=>x.id===tid?{...x,status:"COMPLETED" as const,amountUsed:amtUsed||x.amountUsed,recordVersion:(x.recordVersion??1)+1}:x));
           rs.forEach(r=>log("INSERT","result",r.id,"",r.paramName+" = "+r.value+" "+r.unit));
           if(amtUsed)log("UPDATE","test",tid,"","Amount used: "+amtUsed);
           notify(rs.length+" results recorded");
@@ -718,8 +733,9 @@ export default function App(){
           const existing=results.find(r=>r.id===rid);
           const originalValue=existing?.originalValue||existing?.value||ov;
           const amendedAt=now();
-          if(!(await tryWrite(()=>amendResult(rid,{value:nv,originalValue,amendedBy:uid,amendedAt,amendmentReason:reason}),"amend result")))return;
-          setResults(p=>p.map(r=>r.id===rid?{...r,value:nv,originalValue:r.originalValue||r.value,amendedAt,amendedBy:uid,amendmentReason:reason}:r));
+          const expectedVersion=existing?.recordVersion??1;
+          if(!(await tryWrite(()=>amendResult(rid,{value:nv,originalValue,amendedBy:uid,amendedAt,amendmentReason:reason},expectedVersion),"amend result")))return;
+          setResults(p=>p.map(r=>r.id===rid?{...r,value:nv,originalValue:r.originalValue||r.value,amendedAt,amendedBy:uid,amendmentReason:reason,recordVersion:(r.recordVersion??1)+1}:r));
           log("UPDATE","result",rid,pn+" = "+ov,pn+" = "+nv+" | Reason: "+reason);notify(pn+": "+ov+" -> "+nv);
         }}
         onDeleteTest={async(tid)=>{
@@ -741,8 +757,9 @@ export default function App(){
         }}
         onUpdateTestAmount={async(tid,amt)=>{
           const old=tests.find(x=>x.id===tid);
-          if(!(await tryWrite(()=>updateTest(tid,{amountUsed:amt}),"update test amount")))return;
-          setTests(p=>p.map(x=>x.id===tid?{...x,amountUsed:amt}:x));
+          const expectedVersion=old?.recordVersion??1;
+          if(!(await tryWrite(()=>updateTest(tid,{amountUsed:amt},expectedVersion),"update test amount")))return;
+          setTests(p=>p.map(x=>x.id===tid?{...x,amountUsed:amt,recordVersion:(x.recordVersion??1)+1}:x));
           log("UPDATE","test",tid,`used: ${old?.amountUsed||0}`,`used: ${amt}`);notify("Amount used updated");
         }}
         onVoidTest={async(tid,reason)=>{
@@ -762,14 +779,16 @@ export default function App(){
             methodNameSnapshot:test2.testType,
             methodVersionSnapshot:activeMeth?.version||test2.methodVersionSnapshot||1,
           };
-          // TODO(phase 3.1): void-then-insert is not atomic. If the insert fails after
+          // TODO(phase 3.1++): void-then-insert is not atomic. If the insert fails after
           // the update succeeds, the cloud has a voided test with no replacement
-          // (the UI also won't show one until next refresh). RPC wrapper fixes this.
+          // (the UI also won't show one until next refresh). Wrapping both in a
+          // single Postgres RPC is the proper fix; out of scope for 3.1.
+          const expectedVersion=test2.recordVersion??1;
           if(!(await tryWrite(async()=>{
-            await updateTest(tid,{status:"VOIDED",voidedBy:user.id,voidedAt,voidReason:reason});
+            await updateTest(tid,{status:"VOIDED",voidedBy:user.id,voidedAt,voidReason:reason},expectedVersion);
             await insertTests([newTest]);
           },"void test")))return;
-          setTests(p=>[...p.map(x=>x.id===tid?{...x,status:"VOIDED" as const,voidedBy:user.id,voidedAt,voidReason:reason}:x),newTest]);
+          setTests(p=>[...p.map(x=>x.id===tid?{...x,status:"VOIDED" as const,voidedBy:user.id,voidedAt,voidReason:reason,recordVersion:(x.recordVersion??1)+1}:x),newTest]);
           log("UPDATE","test",tid,"status=COMPLETED","status=VOIDED | Reason: "+reason);
           log("INSERT","test",newTid,"",`${test2.testType} re-created after void`);
           notify(`${test2.testType} voided — new test created for re-entry`);

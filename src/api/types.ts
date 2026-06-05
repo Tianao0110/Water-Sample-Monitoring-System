@@ -84,6 +84,11 @@ export interface TestR {
   // client cannot clobber a live claim with a plain test UPDATE.
   claimedBy?: string;
   claimedAt?: string;
+  // Phase 3.1 — optimistic concurrency counter. Auto-bumped by the
+  // bump_test_version trigger on data UPDATEs (skipped on claim-only).
+  // Clients send WHERE record_version = <expected> on update; 0-row
+  // response means another session preempted, surfaces as StaleWriteError.
+  recordVersion?: number;
 }
 
 export interface Result {
@@ -99,6 +104,8 @@ export interface Result {
   guidelineValueSnapshot?: number;
   guidelineOpSnapshot?: string;
   createdAt?: string;
+  // Phase 3.1 — optimistic concurrency counter; see TestR.recordVersion.
+  recordVersion?: number;
 }
 
 export type AuditAction = 'INSERT' | 'UPDATE' | 'DELETE' | 'EXPORT';

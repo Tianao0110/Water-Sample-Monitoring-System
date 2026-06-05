@@ -1,5 +1,12 @@
 import { supabase } from '@/lib/supabase';
 import type { Result } from './types';
+import {
+  StaleWriteError,
+  FinalizedCocError,
+  DuplicateResultError,
+  isFinalizedCocError,
+  isDuplicateResultError,
+} from './errors';
 
 interface ResultRow {
   id: string;
@@ -14,6 +21,7 @@ interface ResultRow {
   amended_at: string | null;
   amendment_reason: string | null;
   created_at: string;
+  record_version: number;
 }
 
 function fromRow(r: ResultRow): Result {
@@ -30,10 +38,15 @@ function fromRow(r: ResultRow): Result {
     amendedAt: r.amended_at ?? undefined,
     amendmentReason: r.amendment_reason ?? undefined,
     createdAt: r.created_at,
+    recordVersion: r.record_version,
   };
 }
 
-function toRow(r: Result): Omit<ResultRow, 'created_at'> & { created_at?: string } {
+// record_version is owned by the bump_result_version trigger; clients
+// never SET it. INSERT leaves it at DEFAULT 1.
+function toRow(
+  r: Result,
+): Omit<ResultRow, 'created_at' | 'record_version'> & { created_at?: string } {
   return {
     id: r.id,
     test_id: r.testId,
@@ -62,10 +75,20 @@ export async function listResults(): Promise<Result[]> {
 // Bulk insert results for a test's result-entry submission. Append-only
 // by design — no UPDATE/DELETE on result rows other than amendment
 // (see amendResult below). Used by TestPg.onInput.
+//
+// Phase 3.1 — two trigger / constraint failures get re-typed for the UI:
+//   - reject_writes_on_final_coc → FinalizedCocError
+//   - uq_result_test_param violation → DuplicateResultError (the
+//     force-release stale-dialog race: two sessions each tried to
+//     INSERT a value for the same parameter; the second one loses).
 export async function insertResults(results: Result[]): Promise<void> {
   if (results.length === 0) return;
   const { error } = await supabase.from('result').insert(results.map(toRow));
-  if (error) throw error;
+  if (error) {
+    if (isFinalizedCocError(error)) throw new FinalizedCocError();
+    if (isDuplicateResultError(error)) throw new DuplicateResultError();
+    throw error;
+  }
 }
 
 // Apply an amendment to a single result row. The schema preserves the
@@ -79,11 +102,12 @@ export async function insertResults(results: Result[]): Promise<void> {
 // created_at) are never re-sent here, so a stale client cannot rewrite
 // the snapshot of an existing result.
 //
-// TODO(phase 3.1): The current "always send original_value" approach
-// works because the caller computes (existing.originalValue ?? value),
-// which is a no-op on subsequent amends. A truly stale local cache
-// could still send a wrong value here; optimistic-concurrency via the
-// version column (Phase 3.1) is the proper guard.
+// Phase 3.1 — expectedVersion gates the UPDATE through optimistic
+// concurrency: WHERE record_version = expected; 0-row response
+// (someone amended first) becomes StaleWriteError. The
+// bump_result_version trigger bumps the column on success.
+// reject_writes_on_final_coc raises check_violation if the parent
+// COC is FINAL → re-thrown as FinalizedCocError.
 export async function amendResult(
   resultId: string,
   patch: {
@@ -93,8 +117,9 @@ export async function amendResult(
     amendedAt: string;
     amendmentReason: string;
   },
+  expectedVersion: number,
 ): Promise<void> {
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('result')
     .update({
       value: patch.value,
@@ -103,6 +128,14 @@ export async function amendResult(
       amended_at: patch.amendedAt,
       amendment_reason: patch.amendmentReason,
     })
-    .eq('id', resultId);
-  if (error) throw error;
+    .eq('id', resultId)
+    .eq('record_version', expectedVersion)
+    .select('id');
+  if (error) {
+    if (isFinalizedCocError(error)) throw new FinalizedCocError();
+    throw error;
+  }
+  if (!data || data.length === 0) {
+    throw new StaleWriteError('result', resultId);
+  }
 }

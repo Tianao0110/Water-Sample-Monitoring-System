@@ -1,5 +1,6 @@
 import { supabase } from '@/lib/supabase';
 import type { TestR, TestStatus } from './types';
+import { StaleWriteError, FinalizedCocError, isFinalizedCocError } from './errors';
 
 // Phase 3.0 — input claim lock. Mirrored from phase3_0_claim_lock.sql.
 // The UI uses CLAIM_TTL_SECONDS to render "expires at HH:MM" countdowns
@@ -22,6 +23,7 @@ interface TestRow {
   amount_used: number | null;
   claimed_by: string | null;
   claimed_at: string | null;
+  record_version: number;
 }
 
 function fromRow(r: TestRow): TestR {
@@ -40,16 +42,21 @@ function fromRow(r: TestRow): TestR {
     amountUsed: r.amount_used ?? undefined,
     claimedBy: r.claimed_by ?? undefined,
     claimedAt: r.claimed_at ?? undefined,
+    recordVersion: r.record_version,
   };
 }
 
-// Returned type intentionally drops claimed_by / claimed_at: those columns
-// belong exclusively to the Phase 3.0 RPC path (try_claim_test /
-// force_release_test_claim / refreshClaim / releaseClaim). Including them
-// here would let a stale full-row UPDATE wipe a live claim.
+// Returned type intentionally drops claimed_by / claimed_at and record_version:
+//   - claim_* columns belong exclusively to the Phase 3.0 RPC path
+//     (try_claim_test / force_release_test_claim / refreshClaim /
+//     releaseClaim). Including them here would let a stale full-row
+//     UPDATE wipe a live claim.
+//   - record_version is owned by the Phase 3.1 bump_test_version trigger.
+//     Clients send WHERE record_version = <expected>, not SET. INSERT
+//     leaves the column at its DEFAULT 1.
 function toRow(
   t: TestR,
-): Omit<TestRow, 'created_at' | 'claimed_by' | 'claimed_at'> & { created_at?: string } {
+): Omit<TestRow, 'created_at' | 'claimed_by' | 'claimed_at' | 'record_version'> & { created_at?: string } {
   // Schema requires method_name_snapshot / method_version_snapshot NOT NULL.
   // Fall back to testType / 1 if the caller didn't populate the snapshot
   // fields explicitly (older mint sites in App.tsx omit them).
@@ -86,11 +93,15 @@ export async function listTests(): Promise<TestR[]> {
 
 // Bulk insert tests. Used by CocPg.onCreate, CocPg.onAddSamples, the
 // "+ Add Method" button in ResultsPg, and the new-test creation step of
-// onVoidTest.
+// onVoidTest. Phase 3.1: parent COC FINAL trigger may reject this — we
+// re-throw as FinalizedCocError so callers can surface a clean message.
 export async function insertTests(tests: TestR[]): Promise<void> {
   if (tests.length === 0) return;
   const { error } = await supabase.from('test').insert(tests.map(toRow));
-  if (error) throw error;
+  if (error) {
+    if (isFinalizedCocError(error)) throw new FinalizedCocError();
+    throw error;
+  }
 }
 
 // Update mutable fields on an existing test row. Used for:
@@ -100,6 +111,17 @@ export async function insertTests(tests: TestR[]): Promise<void> {
 // Immutable fields (id, sample_id, method_id, method_*_snapshot) are
 // never re-sent here, so a stale client can't rewrite the snapshot of
 // an existing test.
+//
+// Phase 3.1 — expectedVersion is required. The call sends
+// `WHERE id = ? AND record_version = expectedVersion`; if 0 rows
+// match (someone else updated first), we throw StaleWriteError so the
+// caller can surface a clean "refresh and try again" message instead
+// of silently no-op-ing. The bump_test_version trigger increments
+// record_version on success for any data-column change.
+//
+// Parent COC FINAL is enforced by reject_writes_on_final_coc trigger;
+// the resulting SQLSTATE 23514 is re-thrown as FinalizedCocError so
+// the UI can distinguish it from a normal stale-write conflict.
 export async function updateTest(
   testId: string,
   patch: {
@@ -109,6 +131,7 @@ export async function updateTest(
     voidReason?: string | null;
     amountUsed?: number | null;
   },
+  expectedVersion: number,
 ): Promise<void> {
   const row: Record<string, unknown> = {};
   if (patch.status !== undefined) row.status = patch.status;
@@ -117,8 +140,19 @@ export async function updateTest(
   if (patch.voidReason !== undefined) row.void_reason = patch.voidReason;
   if (patch.amountUsed !== undefined) row.amount_used = patch.amountUsed;
   if (Object.keys(row).length === 0) return;
-  const { error } = await supabase.from('test').update(row).eq('id', testId);
-  if (error) throw error;
+  const { data, error } = await supabase
+    .from('test')
+    .update(row)
+    .eq('id', testId)
+    .eq('record_version', expectedVersion)
+    .select('id');
+  if (error) {
+    if (isFinalizedCocError(error)) throw new FinalizedCocError();
+    throw error;
+  }
+  if (!data || data.length === 0) {
+    throw new StaleWriteError('test', testId);
+  }
 }
 
 // Hard-delete a test row. Only permitted by the UI when the test has zero
