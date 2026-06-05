@@ -1,6 +1,10 @@
-# LIMS v3.0 — User Manual
+# LIMS — User Manual
 
-Laboratory Information Management System
+Laboratory Information Management System for water-quality analysis.
+For project-level navigation: `CHANGELOG.md` (shipped phases),
+`ROADMAP.md` (planned + out-of-scope), `SETUP.md` (install steps),
+`DATA_INTEGRITY.md` (compliance + design rationale), `db/README.md`
+(SQL files).
 
 ---
 
@@ -27,8 +31,10 @@ Laboratory Information Management System
 LIMS is an information management system for water quality analysis laboratories. It tracks the complete workflow from sample reception through to report generation, including:
 
 - Chain of Custody (COC) management
-- 5 analytical methods (ICP, IC, Alkalinity, pH-Conductivity, TICTOC)
+- 8 seeded analytical methods (ICP, IC, Alkalinity, pH-Conductivity, TICTOC, and more — add or version your own from the Methods tab)
 - Test result entry with automatic pass/fail evaluation against Canadian water quality guidelines
+- Pessimistic input claim lock with heartbeat so two technicians can't double-enter the same test
+- Optimistic concurrency + finalized-COC immutability enforced at the database layer
 - Report generation with multi-format export (CSV / Excel / PDF)
 - Amendment tracking — original values are never overwritten
 - Versioned method management — changes never affect historical data
@@ -339,11 +345,12 @@ A table showing all users with: name, email, role, and role change controls.
 
 ADMIN users cannot see SUPER_ADMIN accounts in this list.
 
-### Creating a User
+### Inviting a User
 
-1. Click **+ New**
-2. Fill in: first name, last name, email, password, and role
-3. Click **Create**
+1. Click **+ Invite**
+2. Fill in: first name, last name, email, role, and a temporary password (click **Generate** for a strong random one)
+3. Click **Create Account**
+4. On the success panel, copy the email + password and share with the invitee — they can sign in immediately and reset their own password from the login screen later.
 
 ### Changing Roles
 
@@ -456,11 +463,11 @@ Each result stores a snapshot of the guideline value at the time of entry. This 
 
 ### Will I lose my data if I refresh the page or close the browser?
 
-No. All data is automatically saved to your browser's localStorage every time anything changes. Your data survives page refresh, closing the browser, and even restarting your computer. The only way to lose data is to manually clear your browser's site data.
+No. All data is persisted to Supabase the moment it's saved, so anything you've submitted survives across browsers, devices, and machines. The browser also keeps a localStorage copy as a resilience layer — useful if Supabase is briefly unreachable.
 
 ### How do I reset the system back to the demo seed data?
 
-Open your browser's Developer Tools (F12), go to the Console tab, and type: `localStorage.removeItem('lims_v3_data')` then refresh the page.
+Re-run `db/06_seed_data.sql` in Supabase SQL Editor (it uses `ON CONFLICT DO NOTHING`, so it won't duplicate rows). To wipe operational data first, delete rows from `coc` → `sample` → `test` → `result` → `audit_log` → `notification` in that order (foreign-key dependency order), then re-seed.
 
 ---
 

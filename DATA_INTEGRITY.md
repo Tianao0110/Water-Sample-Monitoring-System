@@ -1,6 +1,11 @@
-# LIMS v3.0 — Data Integrity & Laboratory Compliance
+# Data Integrity & Laboratory Compliance
 
-This document describes how the LIMS system protects scientific data integrity, handles network failures, resolves data conflicts, meets laboratory regulatory requirements, and establishes clear accountability boundaries.
+This document describes how LIMS protects scientific data integrity,
+handles network failures, resolves data conflicts, meets laboratory
+regulatory requirements, and establishes clear accountability
+boundaries. Sections marked **Status: Designed only** describe
+planned mechanisms — see `ROADMAP.md` for the schedule. Everything
+else is implemented and listed in `CHANGELOG.md`.
 
 ---
 
@@ -84,29 +89,35 @@ COMPLETED tests with missing parameters show a "+ Add (N)" button. Only un-enter
 
 ## Data Persistence & Storage
 
-### Current Implementation (v3.0 Demo)
+The application reads from and writes to four storage layers, in
+order of authority:
 
-| Layer | Technology | Survives |
-|-------|-----------|----------|
-| Live data | React state (memory) | While page is open |
-| Automatic backup | localStorage | Refresh, browser close, restart |
-| Export snapshots | CSV / Excel / PDF | Indefinitely (file system) |
+| Layer | Technology | Purpose | Survives |
+|-------|-----------|---------|----------|
+| Authoritative store | Supabase Postgres (9 tables + RLS) | Source of truth for every read and write | Indefinitely; subject to Supabase backups |
+| Local React state | `useState` in `App.tsx` | Hot read path during a session | While page is open |
+| Resilience cache | `localStorage` (`lims_v3_data` key, debounced 300ms) | Offline read fallback; instant reload before Supabase hydration finishes | Refresh, browser close, restart |
+| Export snapshots | CSV / Excel / PDF generated on demand | Tamper-evident lab records | Indefinitely on the lab's file system |
 
-Every state change triggers automatic localStorage save. On page load, data restores from localStorage if available, otherwise falls back to seed data.
+On page load, the app first paints from `localStorage` (if available)
+so the UI is instant, then hydrates from Supabase via
+`Promise.allSettled` — a single table outage doesn't fall back to
+seed data for the rest. Every write goes to Supabase first; success
+is what flips local React state, so a transient cloud failure shows
+the user an error toast rather than a silent local-only success.
 
-### Production Architecture (Planned)
-
-| Layer | Technology | Purpose |
-|-------|-----------|---------|
-| Primary database | PostgreSQL | Authoritative source of truth |
-| Local cache | IndexedDB | Offline read/write capability |
-| Operation queue | Service Worker + queue | Network resilience |
-| Backups | Automated DB snapshots | Disaster recovery |
-| File exports | SHA-256 signed PDF/Excel | Tamper-evident reports |
+> **Tamper-evident exports** (SHA-256 hash on PDF / Excel) are
+> currently **not implemented** — see `ROADMAP.md` Phase 5.0
+> Production hardening.
 
 ---
 
 ## Offline Security: Temporary Pass Mechanism
+
+> **Status: Designed only.** Implementation is not in scope for this
+> project — see `ROADMAP.md` Phase 5.0 (Production hardening). The
+> design below is preserved so a future implementer starts from
+> "build" rather than "decide what to build."
 
 **Challenge:** If users can operate offline, what prevents a suspended account from continuing to submit data?
 
@@ -166,6 +177,11 @@ CREATE INDEX idx_session_device ON user_session(device_id);
 ---
 
 ## Data Conflict Resolution: Atomic Records & Versioning
+
+> **Status by layer:**
+> - **Layer 1 (UUID Primary Keys)** — Implemented (Phase 2.1). All rows mint UUID ids client-side; no PK collisions across sessions.
+> - **Layer 2 (Record Versioning)** — Implemented (Phase 3.1). `record_version` on `test` + `result` with auto-bump triggers; updates send `WHERE record_version = expected`; mismatch → `StaleWriteError`.
+> - **Layer 3 (Human Resolution UI)** — Designed only, see `ROADMAP.md` Phase 3.3 + 2.3.g (Admin review queue).
 
 **Challenge:** Two users edit the same record while one is offline. Whose data wins?
 
@@ -346,65 +362,53 @@ Phase 3.0 buys the project a clean, predictable in-person workflow where two tec
 
 ---
 
-## Lightweight Local Persistence: The Data Safety Net
+## Resilience Layers
 
-**Challenge:** "Adding offline capability is too complex — 200% more work for a 1% edge case."
-
-**Solution:** It is not a rewrite. It is a safety net that costs less than 10% additional code but provides orders-of-magnitude improvement in resilience.
-
-### Architecture: Three Lines of Defense
+Three layers cooperate so a network blip never loses work in
+progress and a fresh page load paints instantly.
 
 ```
-User Action
+User action
     │
     ▼
-┌──────────────────┐
-│  1. React State   │  ← Live working data (in-memory)
-│     (instant)     │
-└────────┬─────────┘
-         │ auto-save on every change
-         ▼
-┌──────────────────┐
-│  2. localStorage  │  ← Survives refresh, close, restart
-│     (automatic)   │     ~5MB capacity, synchronous
-└────────┬─────────┘
-         │ background sync (when online)
-         ▼
-┌──────────────────┐
-│  3. Server DB     │  ← Authoritative source of truth
-│     (PostgreSQL)  │     Unlimited capacity, backed up
-└──────────────────┘
+┌─────────────────────┐
+│ 1. React state      │  ← Live working data, in-memory while page is open
+└─────────┬───────────┘
+          │ debounced 300 ms auto-save
+          ▼
+┌─────────────────────┐
+│ 2. localStorage     │  ← Lossy snapshot; survives refresh / browser close
+│   (lims_v3_data)    │     used as instant-paint cache on next load
+└─────────┬───────────┘
+          │ writes pessimistically gate state via tryWrite()
+          ▼
+┌─────────────────────┐
+│ 3. Supabase Postgres│  ← Authoritative source of truth + RLS + audit
+└─────────────────────┘
 ```
 
-### What Happens on Network Failure
+On load, the app paints from localStorage if present (no flash of
+empty UI), then hydrates from Supabase via `Promise.allSettled`. On
+write, `tryWrite()` calls the API helper first and only flips local
+React state on success — if the cloud rejects (StaleWriteError,
+FinalizedCocError, etc.) the user sees a toast and local state stays
+consistent with the cloud.
 
-```
-Normal flow:   User types → React state → localStorage → Server ✓
-
-Network down:  User types → React state → localStorage → Server ✗
-                                                          │
-                                                    Queue retry
-                                                          │
-               Network restored → Drain queue → Server ✓
-```
-
-### Implementation Cost
-
-| Component | Complexity | Lines of Code | Already Done? |
-|-----------|-----------|---------------|---------------|
-| localStorage auto-save | Trivial | ~15 lines | Yes (v3.0) |
-| Save on every state change | Trivial | 1 useEffect | Yes (v3.0) |
-| Restore on page load | Trivial | ~10 lines | Yes (v3.0) |
-| Service Worker intercept | Low | ~50 lines | Planned |
-| Sync queue (IndexedDB) | Medium | ~100 lines | Planned |
-| Conflict detection UI | Medium | ~200 lines | Planned |
-| **Total additional code** | | **~375 lines** | |
-
-For context, the current App.tsx is ~1,270 lines. The offline capability adds less than 30% code for a massive resilience improvement.
+> **Status: queued offline writes** (Service Worker + IndexedDB
+> sync queue) are **not implemented**. The current behaviour is "if
+> Supabase is unreachable, the user sees a toast and the action
+> doesn't complete." Resilient offline writes ship with the Phase 3.3
+> conflict queue — see `ROADMAP.md`.
 
 ---
 
 ## Accountability Boundary: Sync Audit Log
+
+> **Status: Designed only.** The `sync_log` table below is not yet
+> implemented; see `ROADMAP.md` Phase 3.3 (Admin review queue + offline
+> conflict path) for the schedule. The current `audit_log` table covers
+> all in-session writes but not the network failure / retry timeline
+> described below.
 
 **Challenge:** "If the network fails, that is an infrastructure problem, not a software problem. The program should not be responsible."
 
@@ -466,53 +470,24 @@ Error scenarios:
 
 ---
 
-## Planned Enhancements for Production
+## Planned Enhancements
 
-### Priority 1: Amendment Reason (Required Field)
+The complete list of planned and out-of-scope work — including
+realtime broadcast, the admin review queue, the App.tsx split, the
+loading optimisation pass, the data archive layer, and production
+hardening items (Edge Function invite, custom SMTP, electronic
+signatures per 21 CFR Part 11, monitoring, staging/prod split,
+backup verification) — lives in `ROADMAP.md`. The list below used
+to live here; cross-referenced now to avoid drift.
 
-Add a required "Reason for amendment" text field. Without a reason, the amend button is disabled.
-
-```sql
-ALTER TABLE result ADD COLUMN amendment_reason TEXT;
-```
-
-### Priority 2: Completeness Indicator
-
-Each test card shows "9/64 params" with colored indicator. Dashboard flags incomplete tests.
-
-### Priority 3: COC Status Workflow
-
-```
-DRAFT → IN_PROGRESS → UNDER_REVIEW → FINAL → ARCHIVED
-```
-
-| Status | Who can set | What is allowed |
-|--------|-----------|----------------|
-| DRAFT | Any | Full editing |
-| IN_PROGRESS | Any | Result entry and amendments |
-| UNDER_REVIEW | ADMIN+ | Amendments with reason only |
-| FINAL | SUPER_ADMIN | No data changes. Read-only. |
-| ARCHIVED | SUPER_ADMIN | No data changes. Hidden from default views. |
-
-### Priority 4: Digital Signatures on Exports
-
-- SHA-256 hash of data content printed on PDF footer and stored in audit trail
-- Re-generate report and compare hashes to verify integrity
-- Optional GPG/PGP signing
-
-### Priority 5: Input Validation Rules
-
-- Numeric-only validation for measurement fields
-- Configurable acceptable ranges per parameter (pH: 0-14)
-- Out-of-range warnings (soft) vs. rejection (hard)
-- Duplicate value detection
-
-### Priority 6: Electronic Signatures (21 CFR Part 11)
-
-- Two-factor authentication for result submission
-- Electronic signature = user ID + password + timestamp
-- Signed records require new signature to modify
-- Signature meaning declaration
+| Mechanism | Status | Where |
+|-----------|--------|-------|
+| Amendment reason (required field) | **Shipped** (Phase 2.x) | `CHANGELOG.md` |
+| Completeness indicator (N/total per test) | **Shipped** | `CHANGELOG.md` |
+| COC status workflow with FINAL immutability | **Shipped** (Phase 3.1) | `CHANGELOG.md` |
+| Input validation (pH range, numeric / lab-code regex) | **Partially shipped** — see `App.tsx` `isLabCode` / `isValidEntry` helpers | source |
+| Tamper-evident PDF exports (SHA-256) | Designed only | `ROADMAP.md` Phase 5.0 |
+| Electronic signatures (21 CFR Part 11) | Designed only | `ROADMAP.md` Phase 5.0 |
 
 ---
 
@@ -546,41 +521,41 @@ DRAFT → IN_PROGRESS → UNDER_REVIEW → FINAL → ARCHIVED
 | Original data remains readable | originalValue preserved; reports show struck-through original |
 | Authorized personnel only | RBAC with three tiers + offline operation tiering |
 | Equipment/method traceability | Method version tracking with full history |
-| Secure data storage | localStorage auto-save → server DB → automated backups |
-| Reconstruction of activities | Audit trail + sync log = complete timeline |
+| Secure data storage | Supabase Postgres (RLS-gated) + localStorage cache + export snapshots |
+| Reconstruction of activities | Append-only `audit_log` covers every in-session write; full offline → reconnect timeline awaits Phase 3.3 |
 
 ### ALCOA+ Principles (Data Integrity Framework)
 
 | Principle | Meaning | LIMS Implementation |
 |-----------|---------|-------------------|
-| **A**ttributable | Who performed the action? | User ID on every record, audit trail, sync log with device_id |
-| **L**egible | Can the data be read? | Structured digital format; PDF/Excel exports |
-| **C**ontemporaneous | Recorded at the time? | Timestamps on entry; local_created_at for offline |
-| **O**riginal | Is it the first recording? | originalValue preserved; append-only design |
-| **A**ccurate | Is it correct? | Guideline-based validation; range checking (planned) |
-| +**C**omplete | All data present? | Completeness indicators; "+ Add (N)" for missing params |
+| **A**ttributable | Who performed the action? | Authenticated user id on every record; append-only `audit_log` |
+| **L**egible | Can the data be read? | Structured digital format; PDF / Excel / CSV exports |
+| **C**ontemporaneous | Recorded at the time? | Server-side timestamps on entry; client timestamps preserved for offline reconnect (Phase 3.3) |
+| **O**riginal | Is it the first recording? | `original_value` preserved on amend; append-only design |
+| **A**ccurate | Is it correct? | Guideline pass/fail at entry time; numeric + lab-code validation (range checking planned — `ROADMAP.md` 5.0) |
+| +**C**omplete | All data present? | Per-test completeness indicator; "+ Add (N)" surfaces missing params |
 | +**C**onsistent | Same format throughout? | Method-defined parameter templates; version snapshots |
-| +**E**nduring | Available long-term? | localStorage + server DB + backups + file exports |
-| +**A**vailable | Accessible when needed? | Offline capability; multi-format exports |
+| +**E**nduring | Available long-term? | Supabase Postgres + localStorage cache + export snapshots |
+| +**A**vailable | Accessible when needed? | Multi-format exports; full offline mode planned (`ROADMAP.md` 5.0) |
 
 ---
 
 ## Risk Matrix
 
-| Risk | Likelihood | Impact | Current Mitigation | Production Mitigation |
-|------|-----------|--------|-------------------|-------------------|
-| Accidental data deletion | Low | Critical | No delete for results; 4-digit confirm | COC status locking (FINAL) |
-| Unauthorized modification | Low | Critical | RBAC; audit trail | Electronic signatures; 2FA |
-| Data loss (browser) | Medium | High | localStorage auto-save | Server DB + automated backups |
-| Data loss (server) | N/A | N/A | N/A | DB snapshots; point-in-time recovery |
-| Incorrect result entry | Medium | High | Pass/fail alerts | Input validation; range checking |
-| Concurrent edit conflict | Low | Critical | Single-user demo | UUID keys + version + conflict resolution UI |
-| Tampering with exports | Low | High | Not addressed | SHA-256 hashes; digital signatures |
-| Method change affects old data | None | Critical | **Fully mitigated:** version snapshots | Complete |
-| Network failure during entry | Low | Medium | All data local | Offline queue + sync log + retry |
-| Guideline change affects old results | None | Critical | **Fully mitigated:** guideline snapshots | Complete |
-| Suspended account operates offline | Low | High | N/A (demo) | Offline deadline (4h); read-only lockout |
-| Lost amendment context | Medium | Medium | Not addressed | Required reason field |
-| Incomplete test data unnoticed | Medium | Medium | "+ Add (N)" shows count | Completeness dashboard |
-| Network blamed for data loss | Low | Medium | N/A | Sync audit log proves program tried |
-| Silent data overwrite | None | Critical | **Fully mitigated:** append-only design | UUID + version + no-overwrite policy |
+| Risk | Likelihood | Impact | Mitigation |
+|------|-----------|--------|------------|
+| Accidental data deletion | Low | Critical | No delete for results; 4-digit verification for destructive ops; FINAL COC immutability enforced by trigger (Phase 3.1). |
+| Unauthorized modification | Low | Critical | RBAC + RLS on all 9 tables; append-only audit trail. Electronic signatures planned — `ROADMAP.md` 5.0. |
+| Data loss (browser) | Medium | High | Supabase is the source of truth; localStorage cache survives refresh / close. |
+| Data loss (server) | Low | High | Supabase free-tier daily snapshot; point-in-time recovery on Pro tier — `ROADMAP.md` 5.0. |
+| Incorrect result entry | Medium | High | Real-time pass/fail flags; numeric + lab-code validation; range checking planned — `ROADMAP.md` 5.0. |
+| Concurrent edit conflict | Low | Critical | Phase 3.0 input claim lock + Phase 3.1 optimistic concurrency (`record_version` + `WHERE` check). Offline-reconnect conflict queue planned — `ROADMAP.md` 3.3. |
+| Tampering with exports | Low | High | Not addressed in scope. SHA-256-stamped exports planned — `ROADMAP.md` 5.0. |
+| Method change affects old data | None | Critical | **Fully mitigated:** method name + version snapshotted at test creation. |
+| Network failure during entry | Low | Medium | `tryWrite` shows a toast and blocks local state update so the UI never silently desyncs from the cloud. Offline write queue planned — `ROADMAP.md` 3.3. |
+| Guideline change affects old results | None | Critical | **Fully mitigated:** guideline value + operator snapshotted on every result row. |
+| Suspended account operates offline | N/A | High | Offline mode not implemented — `ROADMAP.md` 5.0 (offline deadline + read-only lockout). |
+| Lost amendment context | Low | Medium | Amendment reason is a required field; absence disables Amend. |
+| Incomplete test data unnoticed | Medium | Medium | Per-test completeness indicator + "+ Add (N)" button highlights missing params. |
+| Network blamed for data loss | Low | Medium | `audit_log` records every attempted in-session write. Cross-device retry timeline waits on Phase 3.3 sync log. |
+| Silent data overwrite | None | Critical | **Fully mitigated:** append-only result table + `record_version` + DB-enforced FINAL immutability. |
