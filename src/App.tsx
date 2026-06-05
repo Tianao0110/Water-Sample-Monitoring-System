@@ -1,9 +1,9 @@
 /**
  * LIMS v3.1 — Laboratory Information Management System
  * =====================================================
- * All TypeScript interfaces are aligned with lims_schema.sql.
+ * All TypeScript interfaces are aligned with db/01_schema.sql.
  * See src/db.ts for the migration adapter and field mapping guide.
- * Schema file: /lims_schema.sql (in project root)
+ * Schema file: /db/01_schema.sql (in project root)
  */
 import { useState, useEffect, useMemo, createContext, useContext, type ReactNode } from "react";
 import { BarChart, Bar, XAxis, YAxis, Tooltip } from "recharts";
@@ -36,7 +36,7 @@ import {
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 
 /* ================================================================
-   TYPES — aligned with lims_schema.sql for future DB migration
+   TYPES — aligned with db/01_schema.sql for future DB migration
    camelCase maps to snake_case: firstName → first_name, etc.
    ================================================================ */
 interface User{id:string;email:string;firstName:string;lastName:string;role:"SUPER_ADMIN"|"ADMIN"|"STAFF";createdAt:string;isActive?:boolean}

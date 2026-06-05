@@ -1,0 +1,44 @@
+# Database files — load in order
+
+Open each file in the order shown below in **Supabase Dashboard → SQL
+Editor**, paste the contents into a new query, and hit **Run**. Move
+to the next number once the previous one finishes without errors.
+
+| # | File | One-sentence summary |
+|---|------|----------------------|
+| 01 | `01_schema.sql` | All 9 tables, indexes, and constraints — the empty database structure. |
+| 02 | `02_rls_policies.sql` | Permission rules (Row Level Security) so users only see what they're allowed to. |
+| 03 | `03_invite_trigger.sql` | Auto-creates a `public.users` profile row whenever Supabase Auth registers a new account. |
+| 04 | `04_claim_lock.sql` | Server-side functions for "who's editing this test right now" — heartbeat, release, force release. |
+| 05 | `05_optimistic_concurrency.sql` | "Last write loses" protection + blocks any data writes to a FINAL (signed-off) COC. |
+| 06 | `06_seed_data.sql` | The starter dataset: one admin user, eight analytical methods, ~165 parameters. |
+
+## Re-running
+
+Every file is idempotent — re-running on the same database is safe
+and does nothing if everything is already applied. The exception is
+`01_schema.sql`, whose `CREATE TABLE` statements fail if the tables
+already exist; on an existing install you only re-run the migration
+files that ship with new versions (typically the higher-numbered ones).
+
+## Why this order?
+
+Earlier files build the foundation each later file depends on:
+
+- 02 references `users` (created in 01).
+- 03 references `public.users` (created in 01) and uses `auth.users` (provided by Supabase).
+- 04 references `current_user_id()` and `is_super_admin()` (created in 02).
+- 05 references `coc`, `test`, `result` (created in 01) and the parent-walking joins assume 02's policies don't block the trigger (they don't, because the trigger runs as table owner).
+- 06 references every table and uses `ON CONFLICT DO NOTHING` so a partial re-run is harmless.
+
+If you skip 02 the rest still works for `admin@lims.com` (the seed
+user) but no real auth flow can succeed. If you skip 03, the admin
+invite flow in the app silently fails to create profile rows. If you
+skip 04 or 05, the app loads but result-entry and amendments error
+out when they try to call functions that don't exist.
+
+## More context
+
+- Full project changelog: `../CHANGELOG.md`
+- Setup walkthrough including Supabase Dashboard switches: `../SETUP.md`
+- Design rationale for the data-integrity layers (Phase 3.0 / 3.1): `../DATA_INTEGRITY.md`

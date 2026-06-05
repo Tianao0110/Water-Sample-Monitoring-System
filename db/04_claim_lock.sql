@@ -5,7 +5,7 @@
 -- two RPC functions that gate them. Full design rationale lives
 -- in DATA_INTEGRITY.md § "Phase 3.0: Input Claim Lock".
 --
--- Depends on the helpers installed by rls_policies.sql
+-- Depends on the helpers installed by 02_rls_policies.sql
 -- (current_user_id, is_super_admin). Run that file first.
 --
 -- Idempotent: every statement uses IF NOT EXISTS / OR REPLACE,

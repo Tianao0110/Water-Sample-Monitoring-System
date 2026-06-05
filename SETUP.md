@@ -1,22 +1,25 @@
 # Database setup
 
-SQL files live at the repo root and are intentionally **idempotent** —
-re-running after a code update is safe. Two paths:
+All SQL files live in **`db/`** and are numbered in run order. Each
+file is **idempotent** — re-running after a code update is safe.
+Two paths:
 
 ---
 
 ## Fresh install (new Supabase project)
 
-Run these files in order in **Supabase Dashboard → SQL Editor**:
+In **Supabase Dashboard → SQL Editor**, open and run each file in
+order — copy the contents into a new query, hit **Run**, move to the
+next number:
 
-| Order | File | What it does |
-|-------|------|-------------|
-| 1 | `lims_schema.sql` | All 9 tables, indexes, CHECK constraints, plus the Phase 3.0 `claimed_by`/`claimed_at` columns and the Phase 3.1 `record_version` columns + `UNIQUE (test_id, param_name)`. |
-| 2 | `rls_policies.sql` | Helper functions (`current_user_id`, `current_user_role`, `is_admin_or_super`, `is_super_admin`) + RLS policies on all 9 tables (Phase 2.3.d). |
-| 3 | `phase2_3_c2_invite.sql` | `on_auth_user_created` trigger that mirrors `auth.users` into `public.users` with first/last name lifted from signup metadata. |
-| 4 | `phase3_0_claim_lock.sql` | `try_claim_test` / `refresh_test_claim` / `release_test_claim` / `force_release_test_claim` RPCs + column-level UPDATE lockdown on `test.claimed_by`/`claimed_at`. |
-| 5 | `phase3_1_optimistic_concurrency.sql` | `bump_test_version` / `bump_result_version` triggers + `reject_writes_on_final_coc` trigger. |
-| 6 | `seed_demo_data.sql` | 1 admin user (`admin@lims.com`), 8 methods, ~165 method parameters. |
+| # | File | What it does |
+|---|------|-------------|
+| 01 | `db/01_schema.sql` | All 9 tables, indexes, CHECK constraints, and every column added through Phase 3.1 (claim lock, record_version, unique-result constraint, amount tracking). |
+| 02 | `db/02_rls_policies.sql` | Helper functions (`current_user_id`, `current_user_role`, `is_admin_or_super`, `is_super_admin`) + Row Level Security policies on all 9 tables. |
+| 03 | `db/03_invite_trigger.sql` | `on_auth_user_created` trigger that mirrors `auth.users` into `public.users` with first/last name from the admin invite metadata. |
+| 04 | `db/04_claim_lock.sql` | `try_claim_test` / `refresh_test_claim` / `release_test_claim` / `force_release_test_claim` RPCs + column-level UPDATE lockdown on the lock columns. |
+| 05 | `db/05_optimistic_concurrency.sql` | `bump_test_version` / `bump_result_version` triggers + `reject_writes_on_final_coc` trigger. |
+| 06 | `db/06_seed_data.sql` | 1 admin user (`admin@lims.com`), 8 methods, ~165 method parameters. |
 
 Then in **Authentication → Sign In / Providers → Email**:
 - **Allow new users to sign up**: ON (admin invite flow uses the anon `signUp` endpoint — see the known-limitation note in README).
@@ -30,19 +33,19 @@ Then in **Authentication → URL Configuration**:
 
 ## Existing install (upgrading after a `git pull`)
 
-Only run the phase migration files you haven't run yet. Each
-`phase*.sql` file is idempotent (CREATE OR REPLACE, IF NOT EXISTS,
+Only run the migration files you haven't run yet. Every file in
+`db/` is idempotent (CREATE OR REPLACE, IF NOT EXISTS,
 DROP IF EXISTS before CREATE TRIGGER), so re-running is safe but
-wasteful. The published history is:
+wasteful. Phase ↔ file mapping:
 
-- **Phase 2.3.d** → `rls_policies.sql`
-- **Phase 2.3.c2** → `phase2_3_c2_invite.sql`
-- **Phase 2.3.e** → `seed_demo_data.sql` carries the `ALTER TABLE users DROP COLUMN IF EXISTS pwd_hash` near the end. Re-running the whole seed file is safe because the seed INSERTs use `ON CONFLICT DO NOTHING` and the DROP is conditional.
-- **Phase 3.0** → `phase3_0_claim_lock.sql`
-- **Phase 3.1** → `phase3_1_optimistic_concurrency.sql`
+- **Phase 2.3.d** → `db/02_rls_policies.sql`
+- **Phase 2.3.c2** → `db/03_invite_trigger.sql`
+- **Phase 2.3.e** → `db/06_seed_data.sql` carries the `ALTER TABLE users DROP COLUMN IF EXISTS pwd_hash` near the end. Re-running the whole seed is safe (seed INSERTs use `ON CONFLICT DO NOTHING`, drop is conditional).
+- **Phase 3.0** → `db/04_claim_lock.sql`
+- **Phase 3.1** → `db/05_optimistic_concurrency.sql`
 
-If you're unsure what's already applied, re-running the whole list in
-order is safe — no destructive operations happen on idempotent paths.
+If you're unsure what's already applied, re-running 02 → 05 in order
+is safe — no destructive operations happen on idempotent paths.
 
 ---
 

@@ -1,20 +1,20 @@
 -- ============================================================
 -- LIMS Database Schema (current state — all phases applied)
 --
--- Fresh install order:
---   1. lims_schema.sql               (this file)
---   2. rls_policies.sql              (Phase 2.3.d)
---   3. phase2_3_c2_invite.sql        (auth trigger)
---   4. phase3_0_claim_lock.sql       (claim RPCs + column GRANTs)
---   5. phase3_1_optimistic_concurrency.sql (version bump + final-coc trigger)
---   6. seed_demo_data.sql            (demo accounts + methods)
--- See SETUP.md for the full bootstrap walkthrough.
+-- Fresh install order (all files live in db/):
+--   01_schema.sql                  (this file)
+--   02_rls_policies.sql            (Phase 2.3.d — RLS + helpers)
+--   03_invite_trigger.sql          (Phase 2.3.c2 — auth user trigger)
+--   04_claim_lock.sql              (Phase 3.0 — claim RPCs + column GRANTs)
+--   05_optimistic_concurrency.sql  (Phase 3.1 — version bump + final-coc trigger)
+--   06_seed_data.sql               (demo accounts + methods)
+-- See ../SETUP.md for the full bootstrap walkthrough.
 --
 -- Existing installs: re-running this file on a DB that already has
 -- these tables fails (no IF NOT EXISTS on CREATE TABLE). For
--- upgrades, run only the new phase*.sql migration that ships with
--- the version you're upgrading to. CHANGELOG.md lists what each
--- phase added.
+-- upgrades, run only the new migration file (db/04_, db/05_, …)
+-- that ships with the version you're upgrading to. ../CHANGELOG.md
+-- lists what each phase added.
 -- ============================================================
 
 CREATE TABLE users (
@@ -201,10 +201,10 @@ CREATE INDEX idx_notif_time ON notification(created_at);
 --   ALTER TABLE sample ADD COLUMN IF NOT EXISTS amount_unit    VARCHAR(10) DEFAULT 'mL';
 --   ALTER TABLE test   ADD COLUMN IF NOT EXISTS amount_used    DECIMAL(10,2);
 --
--- Phase 2.3.e: drop pwd_hash (applied by seed_demo_data.sql)
+-- Phase 2.3.e: drop pwd_hash (applied by 06_seed_data.sql)
 --   ALTER TABLE users  DROP COLUMN IF EXISTS pwd_hash;
 --
--- Phase 3.0: input claim lock (applied by phase3_0_claim_lock.sql)
+-- Phase 3.0: input claim lock (applied by 04_claim_lock.sql)
 --   ALTER TABLE test ADD COLUMN IF NOT EXISTS claimed_by VARCHAR(36) REFERENCES users(id);
 --   ALTER TABLE test ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMP;
 --   CREATE INDEX IF NOT EXISTS idx_test_claim ON test(claimed_by, claimed_at);
@@ -213,7 +213,7 @@ CREATE INDEX idx_notif_time ON notification(created_at);
 --   -- on test.claimed_by / claimed_at.
 --
 -- Phase 3.1: optimistic concurrency + FINAL COC immutability
---           (applied by phase3_1_optimistic_concurrency.sql)
+--           (applied by 05_optimistic_concurrency.sql)
 --   ALTER TABLE test   ADD COLUMN IF NOT EXISTS record_version INT NOT NULL DEFAULT 1;
 --   ALTER TABLE result ADD COLUMN IF NOT EXISTS record_version INT NOT NULL DEFAULT 1;
 --   ALTER TABLE result ADD CONSTRAINT uq_result_test_param UNIQUE (test_id, param_name);

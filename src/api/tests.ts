@@ -2,7 +2,7 @@ import { supabase } from '@/lib/supabase';
 import type { TestR, TestStatus } from './types';
 import { StaleWriteError, FinalizedCocError, isFinalizedCocError } from './errors';
 
-// Phase 3.0 — input claim lock. Mirrored from phase3_0_claim_lock.sql.
+// Phase 3.0 — input claim lock. Mirrored from db/04_claim_lock.sql.
 // The UI uses CLAIM_TTL_SECONDS to render "expires at HH:MM" countdowns
 // without a server round-trip, and HEARTBEAT_MS to schedule its keep-alive
 // refresh. Both numbers must stay in sync with the RPC default.
@@ -62,7 +62,7 @@ function toRow(
   // fields explicitly (older mint sites in App.tsx omit them).
   //
   // method_id is deliberately nullable (see the migration in
-  // seed_demo_data.sql): canonical test identity is the snapshot pair
+  // db/06_seed_data.sql): canonical test identity is the snapshot pair
   // above, not the FK. The FK is NULL when the source method was
   // archived between the mint dialog opening and the submit click;
   // failing the insert there would lose the lab technician's whole
@@ -166,7 +166,7 @@ export async function deleteTest(testId: string): Promise<void> {
 // ---------------------------------------------------------------------------
 // Phase 3.0 — input claim lock
 //
-// The four functions below front the SQL in phase3_0_claim_lock.sql. They
+// The four functions below front the SQL in db/04_claim_lock.sql. They
 // are the ONLY supported path for mutating test.claimed_by / claimed_at;
 // updateTest() above and the toRow() mapper deliberately skip both columns
 // so a stale full-row write can't blow away a live claim.

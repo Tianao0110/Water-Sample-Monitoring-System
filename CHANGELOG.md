@@ -3,6 +3,11 @@
 Phase-by-phase summary of what each delivery added. Chronological order
 within v3.x; newer phases appear at the top.
 
+For what's **planned** (Phase 3.2 Realtime, Phase 3.3 + 2.3.g review
+queue, Phase 3.4 App.tsx split, Phase 3.5 render pass) and **designed
+but out of scope** (Phase 4.0 Archive, Phase 5.0 Production hardening),
+see `ROADMAP.md`.
+
 ---
 
 ## Phase 3.1 — Optimistic concurrency + FINAL COC immutability
@@ -29,7 +34,7 @@ post-finalize data.
   `DuplicateResultError`) in `src/api/errors.ts`. `tryWrite` surfaces
   `err.message` verbatim instead of the generic "Cloud save failed"
   fallback.
-- New file: `phase3_1_optimistic_concurrency.sql`.
+- New file: `db/05_optimistic_concurrency.sql`.
 
 ## Phase 3.0 — Input claim lock with heartbeat
 
@@ -51,7 +56,7 @@ unavoidable offline cases.
 - TestPg: 30s heartbeat, beforeunload release, cleanup release on
   dialog close; "🔒 In use" modal on collision with owner name + local
   expiry time; "Force release (SUPER_ADMIN)" button in the modal.
-- New file: `phase3_0_claim_lock.sql`.
+- New file: `db/04_claim_lock.sql`.
 
 ## Phase 2.3.f — Password reset
 
@@ -98,7 +103,7 @@ with the admin-set temp password without any email round-trip.
   ADMIN+'s authenticated `updateUser` against `users_update` RLS.
 - UserPg: form (email/first/last/role/temp password) →
   "✓ Account created" panel with Copy buttons for the credentials.
-- New file: `phase2_3_c2_invite.sql`.
+- New file: `db/03_invite_trigger.sql`.
 
 ## Phase 2.3.c — Invite placeholder
 
@@ -124,8 +129,8 @@ to seed data for the rest.
 
 ## Phase 2.1 — Supabase schema + seed
 
-`lims_schema.sql` (9 tables + indexes + role/status CHECKs) and
-`seed_demo_data.sql` (8 methods, ~165 params, 1 admin user).
+`db/01_schema.sql` (9 tables + indexes + role/status CHECKs) and
+`db/06_seed_data.sql` (8 methods, ~165 params, 1 admin user).
 
 ## Phase 1 — GitHub + Vercel
 

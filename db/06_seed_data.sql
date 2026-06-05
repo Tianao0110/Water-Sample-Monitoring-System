@@ -1,7 +1,7 @@
 -- ============================================================
 -- LIMS Demo Seed — foundational data only
 --
--- Run this AFTER lims_schema.sql, in Supabase SQL Editor.
+-- Run this AFTER 01_schema.sql, in Supabase SQL Editor.
 -- Idempotent: re-running does nothing if rows already exist.
 --
 -- Inserts:
@@ -241,7 +241,7 @@ COMMIT;
 -- ============================================================
 -- Phase 2.2f.B2 schema migrations (idempotent — safe to re-run).
 -- These columns exist in App.tsx's Sample / TestR interfaces but were
--- commented out in the original lims_schema.sql. Adding them here so
+-- commented out in the original 01_schema.sql. Adding them here so
 -- the browser writes don't fail on missing columns once cocs/samples/
 -- tests start syncing to Supabase.
 -- ============================================================
@@ -299,9 +299,9 @@ ALTER TABLE audit_log
 -- SECURITY on every table the migration touched, one table per phase.
 --
 -- Phase 2.3.d supersedes that block — RLS is re-enabled with role-based
--- policies defined in rls_policies.sql, which you should run on top of
--- this seed (after lims_schema.sql + seed_demo_data.sql + the Phase
--- 2.3.a auth trigger). rls_policies.sql is idempotent; the policies
+-- policies defined in 02_rls_policies.sql, which you should run on top of
+-- this seed (after 01_schema.sql + 06_seed_data.sql + the Phase
+-- 2.3.a auth trigger). 02_rls_policies.sql is idempotent; the policies
 -- map directly to the README "Roles & Permissions" section.
 --
 -- If you really need the old open-anon behaviour for a quick local

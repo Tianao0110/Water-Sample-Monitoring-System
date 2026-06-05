@@ -15,7 +15,7 @@
  * ----------------------------
  * 
  * PHASE 1: Backend API + PostgreSQL
- * - Deploy lims_schema.sql to PostgreSQL
+ * - Deploy db/01_schema.sql to PostgreSQL
  * - Build REST API (Node/Express or Java/Spring Boot)
  * - Replace each setState in App.tsx with fetch() calls
  * - Use toSnakeCase()/toCamelCase() below for payload conversion
