@@ -78,6 +78,12 @@ export interface TestR {
   voidedAt?: string;
   voidReason?: string;
   amountUsed?: number;
+  // Phase 3.0 — input claim lock. Read-only on the client: only the
+  // try_claim_test / force_release_test_claim RPCs mutate these.
+  // toRow in api/tests.ts intentionally skips both columns so a stale
+  // client cannot clobber a live claim with a plain test UPDATE.
+  claimedBy?: string;
+  claimedAt?: string;
 }
 
 export interface Result {

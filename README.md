@@ -46,6 +46,8 @@ LIMS is an information management system for water quality analysis laboratories
 
 This is the only out-of-the-box account. From v2.3 onward, login is backed by Supabase Auth, and additional users (ADMIN / STAFF) are created via the in-app **Users → + Invite** flow (admin-only). The previous `lab@lims.com` and `manager@lims.com` demo accounts were removed because publishing their credentials in this README invited anyone reading the repo to log in as STAFF / ADMIN.
 
+> **Known limitation — open signup endpoint.** The invite flow calls Supabase's anon `auth.signUp` endpoint (no service-role server code), so the project requires "Allow new users to sign up" to be ON in the Supabase Dashboard. That toggle exposes the same endpoint to anyone with the deployed URL — a determined visitor could open DevTools and self-register a STAFF account. Mitigations: (a) the trigger never reads role from signup metadata (STAFF is hard-coded; promotion goes through RLS-gated `updateUser`); (b) any rogue account shows up in **Users** with blank name fields and no matching audit-log INSERT, one click to Deactivate. Acceptable for the school-demo deployment; production should replace the invite path with a Supabase Edge Function using the service role key, then turn signup OFF.
+
 ### How to Log In
 
 1. Open the application to see the login screen

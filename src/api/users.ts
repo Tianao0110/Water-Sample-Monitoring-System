@@ -1,4 +1,4 @@
-import { supabase } from '@/lib/supabase';
+import { supabase, inviteSupabase } from '@/lib/supabase';
 import type { User, Role } from './types';
 
 // PROFILE_COLUMNS deliberately excludes pwd_hash. With Phase 2.3 Supabase
@@ -110,4 +110,53 @@ export async function updateUser(
   if (Object.keys(row).length === 0) return;
   const { error } = await supabase.from('users').update(row).eq('id', userId);
   if (error) throw error;
+}
+
+// Phase 2.3.c2 — admin-driven account creation.
+//
+// Two-step flow:
+//   1. inviteSupabase (a persistSession:false client) signs up the new
+//      user. auth.users INSERT fires on_auth_user_created, which writes
+//      the public.users row with first_name / last_name lifted from the
+//      signUp metadata. The throwaway client keeps the admin's session
+//      intact — without it, signUp would swap the admin out for the
+//      brand-new user.
+//   2. If the caller asked for ADMIN or SUPER_ADMIN, the main client
+//      (admin's authenticated session) follows up with updateUser to
+//      promote. The trigger DELIBERATELY ignores any role in metadata
+//      because the anon key is in the browser bundle — anyone could
+//      otherwise self-promote via signUp({ data: { role: 'SUPER_ADMIN' }}).
+//      Promotion is gated by the users_update RLS policy (ADMIN+).
+//
+// Returns the new user's id. Throws on duplicate email, weak password
+// (Supabase default min is 6 chars), or RLS denial on the promotion step.
+export async function inviteUser(
+  email: string,
+  password: string,
+  firstName: string,
+  lastName: string,
+  role: Role,
+): Promise<string> {
+  const { data, error } = await inviteSupabase.auth.signUp({
+    email,
+    password,
+    options: { data: { first_name: firstName, last_name: lastName } },
+  });
+  if (error) throw error;
+  const newId = data.user?.id;
+  if (!newId) throw new Error('signUp returned no user id');
+  if (role !== 'STAFF') {
+    try {
+      await updateUser(newId, { role });
+    } catch (err) {
+      // Auth user exists, public.users row exists at default role STAFF —
+      // surface the partial state instead of silently succeeding so the
+      // admin knows to finish the promotion via the role dropdown.
+      throw new Error(
+        `Account created as STAFF, but promotion to ${role} failed: ${(err as Error).message}. ` +
+          `Use the role dropdown to finish.`,
+      );
+    }
+  }
+  return newId;
 }

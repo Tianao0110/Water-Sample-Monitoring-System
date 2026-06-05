@@ -18,4 +18,23 @@ export const supabase = createClient(
   key || 'placeholder',
 );
 
+// Phase 2.3.c2 — throwaway client used by the admin invite flow.
+// supabase.auth.signUp() in supabase-js has the side effect of swapping
+// the active session to the newly-created user; that would silently sign
+// the admin out mid-form. Giving the invite path its own auth instance
+// with persistSession:false keeps the signUp's session in memory only
+// (no localStorage write), leaving the main `supabase` singleton's
+// admin session untouched.
+export const inviteSupabase = createClient(
+  url || 'http://placeholder.invalid',
+  key || 'placeholder',
+  {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  },
+);
+
 export const isSupabaseConfigured = Boolean(url && key);

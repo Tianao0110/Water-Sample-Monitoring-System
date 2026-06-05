@@ -85,15 +85,19 @@ CREATE TABLE test (
     voided_by                VARCHAR(36),
     voided_at                TIMESTAMP,
     void_reason              TEXT,
+    claimed_by               VARCHAR(36),     -- Phase 3.0 input claim lock
+    claimed_at               TIMESTAMP,       -- Phase 3.0 input claim lock
     created_at               TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT fk_test_sample FOREIGN KEY (sample_id) REFERENCES sample(id),
-    CONSTRAINT fk_test_method FOREIGN KEY (method_id) REFERENCES analytical_method(id),
-    CONSTRAINT fk_test_voider FOREIGN KEY (voided_by) REFERENCES users(id),
+    CONSTRAINT fk_test_sample  FOREIGN KEY (sample_id)  REFERENCES sample(id),
+    CONSTRAINT fk_test_method  FOREIGN KEY (method_id)  REFERENCES analytical_method(id),
+    CONSTRAINT fk_test_voider  FOREIGN KEY (voided_by)  REFERENCES users(id),
+    CONSTRAINT fk_test_claimer FOREIGN KEY (claimed_by) REFERENCES users(id),
     CONSTRAINT chk_test_status CHECK (status IN ('PENDING', 'COMPLETED', 'VOIDED'))
 );
 CREATE INDEX idx_test_sample ON test(sample_id);
 CREATE INDEX idx_test_method ON test(method_id);
 CREATE INDEX idx_test_status ON test(status);
+CREATE INDEX idx_test_claim  ON test(claimed_by, claimed_at);
 
 CREATE TABLE result (
     id                       VARCHAR(36)  PRIMARY KEY,
@@ -168,3 +172,11 @@ CREATE INDEX idx_notif_time ON notification(created_at);
 -- ALTER TABLE sample ADD COLUMN initial_amount DECIMAL(10,2);
 -- ALTER TABLE sample ADD COLUMN amount_unit VARCHAR(10) DEFAULT 'mL';
 -- ALTER TABLE test ADD COLUMN amount_used DECIMAL(10,2);
+
+-- v3.2 additions: Phase 3.0 input claim lock.
+-- The columns / index below are applied by phase3_0_claim_lock.sql
+-- (idempotent), which ALSO installs the try_claim_test and
+-- force_release_test_claim RPCs. Run that file once on existing DBs.
+-- ALTER TABLE test ADD COLUMN claimed_by VARCHAR(36) REFERENCES users(id);
+-- ALTER TABLE test ADD COLUMN claimed_at TIMESTAMP;
+-- CREATE INDEX idx_test_claim ON test(claimed_by, claimed_at);

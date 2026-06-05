@@ -249,6 +249,8 @@ CREATE TABLE conflict_resolution (
 
 ## Phase 3.0: Input Claim Lock (Pessimistic UI Layer)
 
+> **Status: Implemented (2026-06).** Shipped as designed — atomic claim RPC, 30s heartbeat, beforeunload release, 3-minute TTL, SUPER_ADMIN force-release with audit log. Live "Locked by X" indicator on the test card itself is still deferred to Phase 3.2 (Supabase Realtime).
+
 **Challenge:** The atomic-record + versioning model above is *correct* — no data is ever lost — but it is *reactive*. Two technicians can each spend ten minutes typing 62 ICP values into the same PENDING test, and only at submit time does the system tell one of them "your work is now in the CONFLICT queue." That is a poor experience even though the data is safe.
 
 **Solution:** Add a UI-layer mitigation that *prevents most concurrent edits from happening in the first place*. When a technician opens the result-entry dialog for a test, the test row is claimed for them; any second technician who tries to open the same dialog is shown "James Wilson is editing this — expires at 14:23." The append-only conflict path remains, but is now reserved for the genuinely unavoidable cases (offline → reconnect, expired lock, etc.).
@@ -338,6 +340,8 @@ This layer is intentionally optimistic-friendly. It does *not* try to solve:
 - **The offline-reconnect race.** A user without a network connection cannot grab the lock, period. They write locally and the conflict queue (Phase 3.3) resolves at sync time.
 - **Long-lived disagreement.** If A and B both submit different values within the same test row over the course of weeks (e.g., a re-test), that is intentional dual data, not a conflict — both rows exist by design.
 - **Authorship security.** The `claimed_by` field is whatever the localStorage user.id is until Phase 2.3 introduces real `auth.uid()`. Before then the lock is a coordination tool, not a security primitive.
+- **The force-release stale-dialog race.** SUPER_ADMIN force-releases A's claim, takes over, types values, submits. A's React dialog is still open with its T0 form state; heartbeats silently 0-row (no error surfaced to A); A hits Submit. The `submit()` handler never re-checks the claim or the test state, so both sets of values land — same parameter, two `result` rows with different ids. Reports render both. Phase 3.1 (optimistic concurrency via a version column + 409 on stale write) is the proper fix; until then the operational mitigation is "the SUPER_ADMIN tells the displaced user before force-releasing."
+- **The post-finalize submit race.** SUPER_ADMIN force-releases, submits, and flips parent COC to FINAL. A's stale dialog has no signal — the FINAL state is a UI gate (Input button hidden, Edit disabled), not a DB constraint. RLS `result_insert WITH CHECK (true)` allows the write regardless of parent COC status. A's Submit lands data on an already-finalized COC, silently breaking the FINAL = immutable promise. Proper fix is the same Phase 3.1 work plus a DB-level CHECK / trigger that rejects inserts when the parent COC is FINAL.
 
 Phase 3.0 buys the project a clean, predictable in-person workflow where two technicians can never accidentally double-enter the same result. The correctness story is still owned by Phases 3.1 + 3.3.
 

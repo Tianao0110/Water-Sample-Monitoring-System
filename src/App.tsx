@@ -23,10 +23,11 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
 import {
-  listUsers, listMethods, listMethodParams, syncMethods, syncMethodParams, updateUser, findUserByEmail,
+  listUsers, listMethods, listMethodParams, syncMethods, syncMethodParams, updateUser, inviteUser, findUserByEmail,
   listCocs, createCoc, updateCoc,
   listSamples, insertSamples, updateSampleAmount,
   listTests, insertTests, updateTest, deleteTest,
+  claimTest, refreshClaim, releaseClaim, forceReleaseClaim, parseClaimTimestamp, CLAIM_TTL_SECONDS, CLAIM_HEARTBEAT_MS,
   listResults, insertResults, amendResult,
   listAuditLogs, insertAuditLog,
   listNotifications, insertNotification, markNotificationRead, markAllNotificationsRead,
@@ -40,7 +41,7 @@ import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 interface User{id:string;email:string;firstName:string;lastName:string;role:"SUPER_ADMIN"|"ADMIN"|"STAFF";createdAt:string;isActive?:boolean}
 interface COC{id:string;cocNumber:string;projectName:string;reportToName:string;reportToEmail:string;cocDate:string;specialInstructions:string;createdBy:string;createdAt:string;cocStatus:"IN_PROGRESS"|"UNDER_REVIEW"|"FINAL"}
 interface Sample{id:string;cocId:string;sampleId:string;samplingPoint:string;matrix:string;sampledTime:string;initialAmount?:number;amountUnit?:string}
-interface TestR{id:string;sampleId:string;testType:string;status:"PENDING"|"COMPLETED"|"VOIDED";methodId?:string;methodNameSnapshot?:string;methodVersionSnapshot?:number;createdAt?:string;voidedBy?:string;voidedAt?:string;voidReason?:string;amountUsed?:number}
+interface TestR{id:string;sampleId:string;testType:string;status:"PENDING"|"COMPLETED"|"VOIDED";methodId?:string;methodNameSnapshot?:string;methodVersionSnapshot?:number;createdAt?:string;voidedBy?:string;voidedAt?:string;voidReason?:string;amountUsed?:number;claimedBy?:string;claimedAt?:string}
 interface Result{id:string;testId:string;paramName:string;value:string;unit:string;originalValue?:string;amendedAt?:string;amendedBy?:string;amendmentReason?:string;guidelineValueSnapshot?:number;guidelineOpSnapshot?:string;createdAt?:string}
 interface AuditLog{id:string;userId:string;action:string;tableName:string;recordId:string;oldValue:string;newValue:string;createdAt:string}
 interface Notification{id:string;type:"framework"|"announcement"|"exceedance"|"completed"|"role";title:string;message:string;recipientId:string|null;senderId:string;isRead:boolean;createdAt:string;linkTo?:string}
@@ -682,7 +683,7 @@ export default function App(){
       /></TabsContent>
 
       {/* Results — focused or grouped */}
-      <TabsContent className="lims-fadein" value="test"><TestPg cocs={cocs} samples={samples} tests={tests} results={results} users={users} currentUser={user} methods={methods} methodParams={methodParams}
+      <TabsContent className="lims-fadein" value="test"><TestPg cocs={cocs} samples={samples} tests={tests} results={results} users={users} currentUser={user} methods={methods} methodParams={methodParams} notify={notify}
         onInput={async(tid,rs,amtUsed)=>{
           // TODO(phase 3.1): insertResults + updateTest are not atomic; an RPC
           // wrapper alongside optimistic concurrency lands the proper fix.
@@ -759,6 +760,20 @@ export default function App(){
           notify(`${test2.testType} voided — new test created for re-entry`);
           addNotif("completed","Test Voided & Re-created",`${test2.testType} voided (${reason}). New blank test created.`,null,"test");
         }}
+        onForceReleaseClaim={async(tid)=>{
+          // Phase 3.0 — SUPER_ADMIN escape valve. The RPC verifies the role
+          // server-side; we surface the prior owner's name in the audit row
+          // so the override is reviewable after the fact.
+          const t2=tests.find(x=>x.id===tid);
+          const prevOwnerId=t2?.claimedBy;
+          const prevOwner=users.find(u=>u.id===prevOwnerId);
+          const prevName=prevOwner?`${prevOwner.firstName} ${prevOwner.lastName}`:(prevOwnerId||"unknown");
+          if(!(await tryWrite(async()=>{await forceReleaseClaim(tid);},"force release claim")))return false;
+          setTests(p=>p.map(x=>x.id===tid?{...x,claimedBy:undefined,claimedAt:undefined}:x));
+          log("UPDATE","test",tid,`lock held by ${prevName}`,`force-released by ${user.firstName} ${user.lastName} (SUPER_ADMIN)`);
+          notify(`Lock released (was ${prevName})`);
+          return true;
+        }}
       /></TabsContent>
 
       {/* Reports — all COCs or single, exportable */}
@@ -800,6 +815,21 @@ export default function App(){
           const old=users.find(u=>u.id===uid);
           if(isSupabaseConfigured){try{await updateUser(uid,{isActive:false});}catch(err){console.error("[lims] updateUser(deactivate) failed:",err);notify("Cloud save failed — user not deactivated","err");return;}}
           setUsers(p=>p.map(u=>u.id===uid?{...u,isActive:false}:u));log("UPDATE","user",uid,"active","deactivated");notify(`${old?.firstName} ${old?.lastName} deactivated`);
+        }}
+        onInvite={async(email,password,first,last,role)=>{
+          // Phase 2.3.c2 — admin direct create. inviteUser handles signUp
+          // (throwaway client, admin session untouched) and the optional
+          // role promotion. Refetch users on success so the new row shows
+          // up immediately; audit-log captures who invited whom + role.
+          if(!isSupabaseConfigured){notify("Supabase not configured — cannot invite","err");return false;}
+          let newId:string;
+          try{newId=await inviteUser(email,password,first,last,role as User["role"]);}
+          catch(err){console.error("[lims] inviteUser failed:",err);notify(`Invite failed — ${(err as Error).message||"unknown"}`,"err");return false;}
+          try{const fresh=await listUsers();setUsers(fresh);}
+          catch(err){console.error("[lims] post-invite refetch failed:",err);}
+          log("INSERT","user",newId,"",`${first} ${last} <${email}> invited as ${role}`);
+          notify(`Account created for ${first} ${last}`);
+          return true;
         }}
         onResetSystem={()=>{
           const me2={...user,isActive:true};
@@ -1233,11 +1263,12 @@ function CocPg({cocs,samples,tests,users,me,goSample,onCreate,onEdit,onAddSample
 /* ================================================================
    TEST RESULTS — focused sample or grouped by COC
    ================================================================ */
-function TestPg({cocs,samples,tests,results,users,currentUser,onInput,onUpdate,onDeleteTest,onAddTest,onVoidTest,onUpdateSampleAmount,onUpdateTestAmount,methods,methodParams}:{cocs:COC[];samples:Sample[];tests:TestR[];results:Result[];users:User[];currentUser:User;onInput:(tid:string,rs:Result[],amtUsed?:number)=>void;onUpdate:(rid:string,ov:string,nv:string,pn:string,uid:string,reason:string)=>void;onDeleteTest:(tid:string)=>void;onAddTest:(sid:string,t:TestR[])=>void;onVoidTest:(tid:string,reason:string)=>void;onUpdateSampleAmount:(sid:string,ia:number,au:string)=>void;onUpdateTestAmount:(tid:string,amt:number)=>void;methods:AnalyticalMethod[];methodParams:MethodParam[]}){
+function TestPg({cocs,samples,tests,results,users,currentUser,onInput,onUpdate,onDeleteTest,onAddTest,onVoidTest,onUpdateSampleAmount,onUpdateTestAmount,onForceReleaseClaim,notify,methods,methodParams}:{cocs:COC[];samples:Sample[];tests:TestR[];results:Result[];users:User[];currentUser:User;onInput:(tid:string,rs:Result[],amtUsed?:number)=>void;onUpdate:(rid:string,ov:string,nv:string,pn:string,uid:string,reason:string)=>void;onDeleteTest:(tid:string)=>void;onAddTest:(sid:string,t:TestR[])=>void;onVoidTest:(tid:string,reason:string)=>void;onUpdateSampleAmount:(sid:string,ia:number,au:string)=>void;onUpdateTestAmount:(tid:string,amt:number)=>void;onForceReleaseClaim:(tid:string)=>Promise<boolean>;notify:(m:string,t?:"ok"|"err")=>void;methods:AnalyticalMethod[];methodParams:MethodParam[]}){
   const{dark,focusSample,setFocusSample,focusCoc,setFocusCoc}=useCtx();const t=cx(dark);
   const isAdmin=currentUser.role==="ADMIN"||currentUser.role==="SUPER_ADMIN";
   const activeMethods=methods.filter(m=>!m.isArchived);
   const[iid,sIid]=useState<string|null>(null);const[iType,sIType]=useState("");
+  const[lockedInfo,setLockedInfo]=useState<{testId:string;testType:string;ownerName:string;expiresAt:string}|null>(null);
   const[nr,sNr]=useState<{p:string;v:string;u:string;gv?:number;go?:string}[]>([]);
   const[allAvailParams,setAllAvailParams]=useState<{p:string;u:string;gv?:number;go?:string}[]>([]);
   const[paramSelectMode,setParamSelectMode]=useState(false);
@@ -1269,7 +1300,51 @@ function TestPg({cocs,samples,tests,results,users,currentUser,onInput,onUpdate,o
   // Sync cocFilter when focusCoc changes
   useEffect(()=>{if(focusCoc)setCocFilter(focusCoc)},[focusCoc]);
 
-  const openInput=(tid:string,tt2:string)=>{
+  // Phase 3.0 — keep the input claim alive while the dialog is open, and
+  // drop it on close / page unload / unmount. The atomic claim already
+  // happened in openInput; this effect only refreshes and releases.
+  // beforeunload is best-effort: most browsers honour an in-flight fetch
+  // here, and TTL (3 min) cleans up if the browser kills it.
+  useEffect(()=>{
+    if(!iid)return;
+    const tid=iid;const userId=currentUser.id;
+    const beat=setInterval(()=>{refreshClaim(tid,userId).catch(err=>console.error("[lims] claim heartbeat failed:",err))},CLAIM_HEARTBEAT_MS);
+    const onUnload=()=>{releaseClaim(tid,userId).catch(()=>{})};
+    window.addEventListener("beforeunload",onUnload);
+    return()=>{
+      clearInterval(beat);
+      window.removeEventListener("beforeunload",onUnload);
+      releaseClaim(tid,userId).catch(err=>console.error("[lims] claim release failed:",err));
+    };
+  },[iid,currentUser.id]);
+
+  const openInput=async(tid:string,tt2:string)=>{
+    // Claim the test row before opening the dialog. On collision, surface
+    // the "Locked by X" modal instead. Self re-acquire is silent (RPC
+    // matches the claimed_by = me path). RPC errors land in `claimErr`
+    // and surface via toast — never silently fail, which would otherwise
+    // look like a frozen button.
+    let claimErr:string|null=null;
+    const claim=await claimTest(tid).catch(err=>{
+      console.error("[lims] claimTest failed:",err);
+      claimErr=(err as Error)?.message||"unknown error";
+      return null;
+    });
+    if(!claim){
+      notify(`Lock check failed — ${claimErr||"see console"}. Try again.`,"err");
+      return;
+    }
+    console.info("[lims] claim",tid,"→",claim.ok?"granted":`locked by ${claim.claimedBy} until ${claim.claimedAt}`);
+    if(!claim.ok){
+      const owner=users.find(u=>u.id===claim.claimedBy);
+      const ownerName=owner?`${owner.firstName} ${owner.lastName}`:(claim.claimedBy||"another user");
+      const claimedDate=parseClaimTimestamp(claim.claimedAt);
+      const expiresAt=claimedDate
+        ?new Date(claimedDate.getTime()+CLAIM_TTL_SECONDS*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})
+        :"soon";
+      setLockedInfo({testId:tid,testType:tt2,ownerName,expiresAt});
+      return;
+    }
     const test=tests.find(x=>x.id===tid);
     const mVer=test?.methodVersionSnapshot;
     const m=methods.find(x=>x.name===tt2);
@@ -1665,6 +1740,34 @@ function TestPg({cocs,samples,tests,results,users,currentUser,onInput,onUpdate,o
           <span className={`text-xs ${t.mut}`}>({currentSampleObj.initialAmount}{currentSampleObj.amountUnit||"mL"} initial)</span>
         </div>}
         <DialogFooter><Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white lims-btn-press text-xs h-8" onClick={submit} disabled={nr.length===0||nr.some(r=>{const v=r.v.trim();return v!==""&&!/^[<>]?\s*[A-Z]{0,2}[Dd][Ll]$|^[Nn][\/]?[AaDd]$/i.test(v)&&isNaN(parseFloat(v))})}>Submit</Button></DialogFooter></>}
+      </DialogContent>
+    </Dialog>
+
+    {/* Phase 3.0 — input claim collision. The atomic claim attempt in
+        openInput() lands here on failure; the dialog only renders the
+        owner + countdown. SUPER_ADMIN sees an extra "Force release"
+        button that goes through onForceReleaseClaim (audit-logged in
+        the parent). The realtime "live" indicator on the test card
+        itself is deferred to Phase 3.2. */}
+    <Dialog open={!!lockedInfo} onOpenChange={o=>!o&&setLockedInfo(null)}>
+      <DialogContent className={`max-w-md ${t.dlg}`}>
+        <DialogHeader>
+          <DialogTitle className="text-base font-semibold">🔒 In use</DialogTitle>
+          <DialogDescription className="text-sm text-gray-500">Another technician is editing this test right now.</DialogDescription>
+        </DialogHeader>
+        {lockedInfo&&<div className="space-y-3 py-2">
+          <div className={`text-sm ${t.sub}`}><span className={`font-medium ${t.mn}`}>{lockedInfo.testType}</span> is locked by <span className="font-medium">{lockedInfo.ownerName}</span>.</div>
+          <div className={`text-xs ${t.mut}`}>Lock expires at <span className="font-mono">{lockedInfo.expiresAt}</span>. It refreshes every 30s while their dialog is open.</div>
+          <div className={`text-xs p-2 rounded border ${t.wrn}`}>Try again after the lock expires, or ask {lockedInfo.ownerName} to submit / cancel.</div>
+        </div>}
+        <DialogFooter className="gap-2">
+          {currentUser.role==="SUPER_ADMIN"&&lockedInfo&&<Button variant="outline" size="sm" className="text-xs h-8 text-amber-600 border-amber-300 hover:bg-amber-50" onClick={async()=>{
+            const li=lockedInfo;
+            const ok=await onForceReleaseClaim(li.testId);
+            if(ok){setLockedInfo(null);openInput(li.testId,li.testType)}
+          }}>Force release (SUPER_ADMIN)</Button>}
+          <Button size="sm" variant="outline" className="text-xs h-8" onClick={()=>setLockedInfo(null)}>OK</Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
 
@@ -2273,7 +2376,7 @@ function ReportPg({cocs,samples,tests,results,users}:{cocs:COC[];samples:Sample[
 /* ================================================================
    USERS
    ================================================================ */
-function UserPg({users,me,onRole,onEditUser,onDeactivate,onResetSystem}:{users:User[];me:User;onRole:(uid:string,or:string,nr:string)=>void;onEditUser:(uid:string,upd:Partial<User>)=>void;onDeactivate:(uid:string)=>void;onResetSystem:()=>void}){
+function UserPg({users,me,onRole,onEditUser,onDeactivate,onInvite,onResetSystem}:{users:User[];me:User;onRole:(uid:string,or:string,nr:string)=>void;onEditUser:(uid:string,upd:Partial<User>)=>void;onDeactivate:(uid:string)=>void;onInvite:(email:string,password:string,first:string,last:string,role:string)=>Promise<boolean>;onResetSystem:()=>void}){
   const{dark}=useCtx();const t=cx(dark);
   const[editU,setEditU]=useState<User|null>(null);
   const[ef,setEf]=useState({fn:"",ln:"",e:""});
@@ -2282,22 +2385,99 @@ function UserPg({users,me,onRole,onEditUser,onDeactivate,onResetSystem}:{users:U
   const deactivatedUsers=users.filter(u=>u.isActive===false);
   const[showDeactivated,setShowDeactivated]=useState(false);
 
+  // Phase 2.3.c2 — invite form state. `invDone` switches the dialog from
+  // the form view to a "share these credentials" confirmation panel; admin
+  // closes that to return to the user list. Resetting on close keeps the
+  // next invite clean.
+  const[inviteOpen,setInviteOpen]=useState(false);
+  const[inv,setInv]=useState({email:"",first:"",last:"",role:"STAFF",password:""});
+  const[invBusy,setInvBusy]=useState(false);
+  const[invDone,setInvDone]=useState<{email:string;password:string;name:string}|null>(null);
+  // Avoid 0/O/l/1/I — easy-to-confuse glyphs in shared credentials.
+  const genPassword=()=>{
+    const chars="abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const buf=new Uint8Array(12);
+    crypto.getRandomValues(buf);
+    let s="";for(let i=0;i<buf.length;i++)s+=chars[buf[i]%chars.length];
+    setInv(p=>({...p,password:s}));
+  };
+  const copyText=(v:string)=>{navigator.clipboard.writeText(v).catch(()=>{})};
+  const closeInvite=()=>{
+    if(invBusy)return;
+    setInviteOpen(false);setInvDone(null);
+    setInv({email:"",first:"",last:"",role:"STAFF",password:""});
+  };
+  const submitInvite=async()=>{
+    setInvBusy(true);
+    const ok=await onInvite(inv.email.trim(),inv.password,inv.first.trim(),inv.last.trim(),inv.role);
+    setInvBusy(false);
+    if(ok){setInvDone({email:inv.email.trim(),password:inv.password,name:`${inv.first.trim()} ${inv.last.trim()}`.trim()});}
+  };
+  const emailValid=/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(inv.email.trim());
+  const formReady=emailValid&&inv.first.trim()&&inv.last.trim()&&inv.password.length>=6&&!invBusy;
+
   return(<div className="space-y-6"><div className="flex items-center justify-between flex-wrap gap-3"><div><h2 className="text-xl font-semibold">Users</h2><p className={`text-sm ${t.sub}`}>Manage accounts</p></div>
     <div className="flex gap-2">
-    {/* Phase 2.3.c: the old client-side "+ New" form INSERTed directly into public.users.
-        After Phase 2.3.d turned on RLS (users_insert WITH CHECK (false), since signup
-        must go through auth.users + the on_auth_user_created trigger), that path is
-        blocked at the DB layer. This dialog explains the new two-step flow until a
-        Phase 2.3.c2 Edge Function automates it. */}
-    <Dialog><DialogTrigger asChild><Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white lims-btn-press text-xs h-8">+ Invite</Button></DialogTrigger>
-      <DialogContent className={t.dlg}>
-        <DialogHeader><DialogTitle className="text-base font-semibold">Invite a new user</DialogTitle><DialogDescription className="text-sm text-gray-500">Two steps; happens outside this app for now.</DialogDescription></DialogHeader>
-        <div className="space-y-3 py-2 text-sm">
-          <div><div className="font-medium mb-1">1. Create the account in Supabase</div><div className={`${t.sub} text-xs leading-relaxed`}>Open your Supabase project → Authentication → Users → Add user. Set the email and a temporary password, and tick "Auto Confirm User" so the invitee can sign in immediately.</div></div>
-          <div><div className="font-medium mb-1">2. Set name and role here</div><div className={`${t.sub} text-xs leading-relaxed`}>On the new user's first sign-in, a public.users row is auto-created by the on_auth_user_created trigger with empty name fields and role <code className="text-[10px]">STAFF</code>. Use the Edit pencil / role dropdown in the table below to set the real values.</div></div>
-          <div className={`text-xs ${t.mut} pt-2 border-t ${dark?"border-[#2a3346]":"border-gray-200"}`}>Phase 2.3.c2 will replace this with an in-app invite-email flow backed by a Supabase Edge Function.</div>
-        </div>
-        <DialogFooter><DialogClose asChild><Button size="sm" variant="outline" className="text-xs h-8">Got it</Button></DialogClose></DialogFooter>
+    <Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white lims-btn-press text-xs h-8" onClick={()=>setInviteOpen(true)}>+ Invite</Button>
+    {/* Phase 2.3.c2 — admin direct-create flow. signUp goes through the
+        throwaway inviteSupabase client (admin session untouched) and
+        triggers public.users via on_auth_user_created. Role promotion (if
+        not STAFF) is a follow-up updateUser through the main authenticated
+        client. The trigger never reads role from metadata, so the anon-key
+        signUp path cannot mint elevated accounts. */}
+    <Dialog open={inviteOpen} onOpenChange={o=>{if(!o)closeInvite();else setInviteOpen(true)}}>
+      <DialogContent className={`max-w-md ${t.dlg}`}>
+        {!invDone?<>
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">Invite a user</DialogTitle>
+            <DialogDescription className="text-sm text-gray-500">Creates the account immediately. Share the credentials with the user — they can sign in right away.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1"><Label className={`text-xs ${t.sub}`}>First Name *</Label><Input className={`text-sm h-9 ${t.inp}`} value={inv.first} onChange={e=>setInv(p=>({...p,first:e.target.value}))} disabled={invBusy}/></div>
+              <div className="space-y-1"><Label className={`text-xs ${t.sub}`}>Last Name *</Label><Input className={`text-sm h-9 ${t.inp}`} value={inv.last} onChange={e=>setInv(p=>({...p,last:e.target.value}))} disabled={invBusy}/></div>
+            </div>
+            <div className="space-y-1"><Label className={`text-xs ${t.sub}`}>Email *</Label><Input className={`text-sm h-9 ${t.inp}`} type="email" placeholder="user@lims.com" value={inv.email} onChange={e=>setInv(p=>({...p,email:e.target.value}))} disabled={invBusy}/>{inv.email&&!emailValid&&<div className="text-xs text-red-500">Invalid email format</div>}</div>
+            <div className="space-y-1"><Label className={`text-xs ${t.sub}`}>Role *</Label>
+              <Select value={inv.role} onValueChange={v=>setInv(p=>({...p,role:v}))} disabled={invBusy}>
+                <SelectTrigger className={`text-sm h-9 ${t.sel}`}><SelectValue/></SelectTrigger>
+                <SelectContent className={t.sc}>
+                  <SelectItem value="STAFF" className="text-xs">STAFF</SelectItem>
+                  <SelectItem value="ADMIN" className="text-xs">ADMIN</SelectItem>
+                  {me.role==="SUPER_ADMIN"&&<SelectItem value="SUPER_ADMIN" className="text-xs">SUPER_ADMIN</SelectItem>}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1"><Label className={`text-xs ${t.sub}`}>Temporary Password * <span className={`${t.mut} font-normal`}>(min 6 chars)</span></Label>
+              <div className="flex gap-2">
+                <Input className={`text-sm h-9 flex-1 font-mono ${t.inp}`} value={inv.password} onChange={e=>setInv(p=>({...p,password:e.target.value}))} disabled={invBusy}/>
+                <Button variant="outline" size="sm" className="text-xs h-9" onClick={genPassword} disabled={invBusy}>Generate</Button>
+              </div>
+              {inv.password&&inv.password.length<6&&<div className="text-xs text-red-500">Password must be at least 6 characters</div>}
+            </div>
+            <div className={`text-xs p-2 rounded border ${t.wrn}`}>You'll see the password again after the account is created so you can share it.</div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" size="sm" className="text-xs h-8" onClick={closeInvite} disabled={invBusy}>Cancel</Button>
+            <Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white lims-btn-press text-xs h-8" onClick={submitInvite} disabled={!formReady}>{invBusy?"Creating…":"Create Account"}</Button>
+          </DialogFooter>
+        </>:<>
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">✓ Account created</DialogTitle>
+            <DialogDescription className="text-sm text-gray-500">Send these credentials to {invDone.name||"the new user"}. They can sign in immediately.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className={`p-3 rounded border ${dark?"bg-[#0e1219] border-[#1e2433]":"bg-gray-50 border-gray-200"} space-y-2`}>
+              <div className="flex items-center gap-2"><span className={`text-xs ${t.mut} w-20`}>Email</span><span className="text-sm font-mono flex-1 truncate">{invDone.email}</span><Button variant="outline" size="sm" className="text-xs h-7" onClick={()=>copyText(invDone.email)}>Copy</Button></div>
+              <div className="flex items-center gap-2"><span className={`text-xs ${t.mut} w-20`}>Password</span><span className="text-sm font-mono flex-1 truncate">{invDone.password}</span><Button variant="outline" size="sm" className="text-xs h-7" onClick={()=>copyText(invDone.password)}>Copy</Button></div>
+            </div>
+            <div className={`text-xs p-2 rounded border ${t.wrn}`}>To change this password later: Supabase Dashboard → Authentication → Users → pick the user → "Send password recovery". An in-app reset button is not available yet.</div>
+          </div>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" size="sm" className="text-xs h-8" onClick={()=>{setInvDone(null);setInv({email:"",first:"",last:"",role:"STAFF",password:""})}}>Invite another</Button>
+            <Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white lims-btn-press text-xs h-8" onClick={closeInvite}>Done</Button>
+          </DialogFooter>
+        </>}
       </DialogContent>
     </Dialog>
     {me.role==="SUPER_ADMIN"&&<Button size="sm" variant="outline" className="text-xs h-8 text-red-500 border-red-300 hover:bg-red-50" onClick={()=>del.requestDelete("Reset System","Remove ALL data and users (except your account). This cannot be undone.",onResetSystem)}>Reset System</Button>}
@@ -2305,11 +2485,11 @@ function UserPg({users,me,onRole,onEditUser,onDeactivate,onResetSystem}:{users:U
 
     {/* Edit User Dialog */}
     <Dialog open={!!editU} onOpenChange={o=>!o&&setEditU(null)}>
-      <DialogContent className={`max-w-sm ${t.dlg}`}><DialogHeader><DialogTitle className="text-base font-semibold">Edit User</DialogTitle><DialogDescription className="text-sm text-gray-500">Update profile fields. Password resets go through Supabase Auth — see note below.</DialogDescription></DialogHeader>
+      <DialogContent className={`max-w-sm ${t.dlg}`}><DialogHeader><DialogTitle className="text-base font-semibold">Edit User</DialogTitle><DialogDescription className="text-sm text-gray-500">Edit profile fields here. Password changes are handled separately — see the note below.</DialogDescription></DialogHeader>
         <div className="space-y-3 py-2">
           <div className="grid grid-cols-2 gap-3"><div className="space-y-1"><Label className={`text-xs ${t.sub}`}>First Name</Label><Input className={`text-sm h-9 ${t.inp}`} value={ef.fn} onChange={e=>setEf(p=>({...p,fn:e.target.value}))}/></div><div className="space-y-1"><Label className={`text-xs ${t.sub}`}>Last Name</Label><Input className={`text-sm h-9 ${t.inp}`} value={ef.ln} onChange={e=>setEf(p=>({...p,ln:e.target.value}))}/></div></div>
           <div className="space-y-1"><Label className={`text-xs ${t.sub}`}>Email</Label><Input className={`text-sm h-9 ${t.inp}`} value={ef.e} onChange={e=>setEf(p=>({...p,e:e.target.value}))}/></div>
-          <div className={`text-xs ${t.mut} leading-relaxed border-t pt-2 ${dark?"border-[#2a3346]":"border-gray-200"}`}>Phase 2.3.e dropped <code>pwd_hash</code> from the schema — passwords now live in <code>auth.users</code>. To reset a user's password, use the Supabase Auth dashboard (or wait for the Phase 2.3.f password-reset email button).</div>
+          <div className={`text-xs ${t.mut} leading-relaxed border-t pt-2 ${dark?"border-[#2a3346]":"border-gray-200"}`}>To change this user's password, go to Supabase Dashboard → Authentication → Users → pick the user → "Send password recovery". The user will get an email with a reset link.</div>
         </div>
         <DialogFooter><Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white lims-btn-press text-xs h-8" onClick={()=>{if(editU){onEditUser(editU.id,{firstName:ef.fn,lastName:ef.ln,email:ef.e});setEditU(null)}}}>Save</Button></DialogFooter>
       </DialogContent>
