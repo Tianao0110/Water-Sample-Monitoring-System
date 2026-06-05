@@ -183,26 +183,24 @@ export async function claimTest(
 
 // Heartbeat. While the input dialog is open the client fires this every
 // CLAIM_HEARTBEAT_MS to push claimed_at forward — five heartbeats can drop
-// before a competitor preempts via TTL. The .eq('claimed_by', userId)
-// filter makes this a no-op if the claim was already force-released or
-// preempted, so we never accidentally re-claim a row we don't own.
-export async function refreshClaim(testId: string, userId: string): Promise<void> {
-  const { error } = await supabase
-    .from('test')
-    .update({ claimed_at: new Date().toISOString() })
-    .eq('id', testId)
-    .eq('claimed_by', userId);
+// before a competitor preempts via TTL. The RPC derives the holder from
+// the JWT (current_user_id()) and silently no-ops if we no longer own the
+// lock — earlier client-side versions took a userId argument that anyone
+// could spoof from DevTools to extend (or steal) someone else's claim.
+export async function refreshClaim(testId: string): Promise<void> {
+  const { error } = await supabase.rpc('refresh_test_claim', {
+    p_test_id: testId,
+  });
   if (error) throw error;
 }
 
-// Release our own claim. Same .eq guard as refreshClaim: if we no longer
-// hold the claim this is a 0-row UPDATE, not an error.
-export async function releaseClaim(testId: string, userId: string): Promise<void> {
-  const { error } = await supabase
-    .from('test')
-    .update({ claimed_by: null, claimed_at: null })
-    .eq('id', testId)
-    .eq('claimed_by', userId);
+// Release our own claim. JWT-gated like refreshClaim — the previous
+// client-side version with a userId parameter was a lock-bypass vector
+// (anyone authenticated could pass the victim's id and release them).
+export async function releaseClaim(testId: string): Promise<void> {
+  const { error } = await supabase.rpc('release_test_claim', {
+    p_test_id: testId,
+  });
   if (error) throw error;
 }
 

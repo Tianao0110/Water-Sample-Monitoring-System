@@ -112,6 +112,58 @@ export async function updateUser(
   if (error) throw error;
 }
 
+// Phase 2.3.f — per-email cooldown for password reset emails. Mirrors
+// Supabase's server-side default (60s per email) so the user gets a
+// clear local "wait Xs" message instead of a cryptic Supabase rate-limit
+// error after a wasted round-trip. Both the LoginPg Forgot dialog and
+// the UserPg admin Reset button share this localStorage-backed lock,
+// so abusing one path doesn't free up the other for the same target.
+export const RESET_COOLDOWN_SECONDS = 60;
+const RESET_KEY = (email: string) => `lims_reset_sent_${email.toLowerCase().trim()}`;
+
+export function getResetCooldownRemaining(email: string): number {
+  if (!email.trim()) return 0;
+  try {
+    const stored = localStorage.getItem(RESET_KEY(email));
+    if (!stored) return 0;
+    const lastMs = parseInt(stored, 10);
+    if (!isFinite(lastMs)) return 0;
+    const elapsed = Math.floor((Date.now() - lastMs) / 1000);
+    return Math.max(0, RESET_COOLDOWN_SECONDS - elapsed);
+  } catch {
+    return 0;
+  }
+}
+
+export function markResetSent(email: string): void {
+  try {
+    localStorage.setItem(RESET_KEY(email), String(Date.now()));
+  } catch {
+    /* localStorage blocked / full — non-fatal, cooldown just won't engage */
+  }
+}
+
+// Phase 2.3.f — password reset. Wraps supabase.auth.resetPasswordForEmail.
+// Supabase sends a magic link to the email; clicking it lands the user back
+// on `redirectTo` (defaults to the current origin) with a fragment that
+// supabase-js converts into a PASSWORD_RECOVERY event. App.tsx listens for
+// that event and routes the user to the RecoveryPg "set new password" form.
+//
+// The redirectTo URL must be on the Supabase project's allowed list:
+//   Dashboard → Authentication → URL Configuration
+//     Site URL: production origin (e.g. https://your-app.vercel.app)
+//     Additional Redirect URLs: http://localhost:5173 for dev
+// A mis-configured Site URL silently breaks the email link.
+export async function sendPasswordReset(
+  email: string,
+  redirectTo?: string,
+): Promise<void> {
+  const { error } = await supabase.auth.resetPasswordForEmail(email, {
+    redirectTo: redirectTo ?? window.location.origin,
+  });
+  if (error) throw error;
+}
+
 // Phase 2.3.c2 — admin-driven account creation.
 //
 // Two-step flow:

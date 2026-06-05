@@ -59,6 +59,15 @@ This is the only out-of-the-box account. From v2.3 onward, login is backed by Su
 
 Click **Sign Out** in the top-right corner. This calls `supabase.auth.signOut()` and clears the session everywhere — closing the browser without signing out keeps you logged in until the refresh token expires.
 
+### Forgot / Reset Password
+
+Two paths, both backed by `supabase.auth.resetPasswordForEmail`:
+
+- **User self-service.** Click **Forgot password?** on the login screen and enter the email. A reset link arrives in the inbox; clicking it opens the app in *recovery mode* with a "Set new password" form.
+- **Admin-triggered.** On the Users tab, the **Reset** button beside any user row sends the same reset email — useful when a tech forgets their password or the temp password from an invite needs rotating.
+
+> **Supabase setup required (one-time).** In Dashboard → Authentication → URL Configuration, set **Site URL** to the deployed origin (e.g. `https://your-app.vercel.app`) and add `http://localhost:5173` to **Additional Redirect URLs** for local development. If the site URL is wrong, the email link redirects somewhere other than the app and the recovery flow never completes.
+
 ---
 
 ## Roles & Permissions

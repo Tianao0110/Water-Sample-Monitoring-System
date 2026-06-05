@@ -23,7 +23,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
 import {
-  listUsers, listMethods, listMethodParams, syncMethods, syncMethodParams, updateUser, inviteUser, findUserByEmail,
+  listUsers, listMethods, listMethodParams, syncMethods, syncMethodParams, updateUser, inviteUser, sendPasswordReset, getResetCooldownRemaining, markResetSent, findUserByEmail,
   listCocs, createCoc, updateCoc,
   listSamples, insertSamples, updateSampleAmount,
   listTests, insertTests, updateTest, deleteTest,
@@ -284,13 +284,19 @@ function ConfirmDeleteDialog({state,close,setInput,confirm,dark}:{state:{open:bo
 /* ================================================================
    SEED DATA
    ================================================================ */
-// Phase 2.3.e: pwdHash dropped from the User shape. Passwords are managed
-// by Supabase Auth (auth.users.encrypted_password); the public.users.pwd_hash
-// column is dropped by the migration in seed_demo_data.sql. SU is now only
-// used as a "fresh install with no Supabase" fallback for the localStorage
-// demo path — the published demo accounts are kept here as profile stubs
-// for that path; real authentication still requires Supabase Auth.
-const SU:User[]=[{id:"u1",email:"admin@lims.com",firstName:"Sarah",lastName:"Chen",role:"SUPER_ADMIN",createdAt:"2026-03-01 00:00"}];
+// pwdHash dropped from the User shape — passwords are managed by
+// Supabase Auth (auth.users.encrypted_password); the public.users.pwd_hash
+// column is dropped by the seed migration. SU is the "fresh install with
+// no Supabase" fallback for the localStorage demo path, and includes u2/u3
+// as profile stubs only so the seeded COC/audit/result rows below (which
+// reference u3.createdBy, u2.userId, etc.) still render real names instead
+// of blanks. These stubs grant no login access — real authentication
+// always goes through Supabase Auth, which only knows about admin@lims.com.
+const SU:User[]=[
+  {id:"u1",email:"admin@lims.com",firstName:"Sarah",lastName:"Chen",role:"SUPER_ADMIN",createdAt:"2026-03-01 00:00"},
+  {id:"u2",email:"lab@lims.com",firstName:"James",lastName:"Wilson",role:"STAFF",createdAt:"2026-03-01 00:00"},
+  {id:"u3",email:"manager@lims.com",firstName:"Maria",lastName:"Garcia",role:"ADMIN",createdAt:"2026-03-01 00:00"},
+];
 const SC:COC[]=[{id:"c1",cocNumber:"COC-2026-001",projectName:"Calgary Water Quality",reportToName:"City of Calgary",reportToEmail:"water@calgary.ca",cocDate:"2026-03-10",specialInstructions:"Rush - priority",createdBy:"u1",createdAt:"2026-03-10 09:00",cocStatus:"IN_PROGRESS"},{id:"c2",cocNumber:"COC-2026-002",projectName:"Bow River Study",reportToName:"Alberta Environment",reportToEmail:"env@alberta.ca",cocDate:"2026-03-11",specialInstructions:"",createdBy:"u3",createdAt:"2026-03-11 14:30",cocStatus:"IN_PROGRESS"},{id:"c3",cocNumber:"COC-2026-003",projectName:"Fish Creek Park Monitoring",reportToName:"Parks Canada",reportToEmail:"parks@canada.ca",cocDate:"2026-03-13",specialInstructions:"Monthly routine",createdBy:"u1",createdAt:"2026-03-13 08:00",cocStatus:"IN_PROGRESS"}];
 const SS:Sample[]=[{id:"s1",cocId:"c1",sampleId:"CWQ-001",samplingPoint:"Glenmore Reservoir Inlet",matrix:"Water",sampledTime:"2026-03-09 08:00",initialAmount:500,amountUnit:"mL"},{id:"s2",cocId:"c1",sampleId:"CWQ-002",samplingPoint:"Bearspaw Dam",matrix:"Water",sampledTime:"2026-03-09 10:30",initialAmount:500,amountUnit:"mL"},{id:"s3",cocId:"c2",sampleId:"BRS-001",samplingPoint:"Bow River km 45",matrix:"Water",sampledTime:"2026-03-10 07:00",initialAmount:1000,amountUnit:"mL"},{id:"s4",cocId:"c3",sampleId:"FCP-001",samplingPoint:"Fish Creek Bridge",matrix:"Water",sampledTime:"2026-03-12 09:00",initialAmount:500,amountUnit:"mL"}];
 const STT:TestR[]=[{id:"t1",sampleId:"s1",testType:"ICP",status:"COMPLETED"},{id:"t2",sampleId:"s1",testType:"IC",status:"COMPLETED"},{id:"t3",sampleId:"s1",testType:"pH-Conductivity",status:"COMPLETED"},{id:"t4",sampleId:"s1",testType:"Alkalinity",status:"PENDING"},{id:"t5",sampleId:"s2",testType:"ICP",status:"PENDING"},{id:"t6",sampleId:"s3",testType:"ICP",status:"COMPLETED"},{id:"t7",sampleId:"s3",testType:"IC",status:"PENDING"},{id:"t8",sampleId:"s4",testType:"pH-Conductivity",status:"PENDING"},{id:"t9",sampleId:"s4",testType:"ICP",status:"PENDING"}];
@@ -398,6 +404,13 @@ export default function App(){
   //  would flicker the LoginPg for one render on every page load that had
   //  a valid refresh token.
   const[authLoading,setAuthLoading]=useState(isSupabaseConfigured);
+  // Phase 2.3.f — true while the user is in a recovery session (clicked
+  // a reset email link). RecoveryPg renders the "set new password" form
+  // and clears this flag after a successful update. The recovery session
+  // is otherwise indistinguishable from a normal SIGNED_IN session, so
+  // without this gate the user would land on the main app and never see
+  // the form.
+  const[recoveryMode,setRecoveryMode]=useState(false);
   const[users,setUsers]=useState(saved?.users??SU);const[cocs,setCocs]=useState(saved?.cocs??SC);const[samples,setSamples]=useState(saved?.samples??SS);
   const[tests,setTests]=useState(saved?.tests??STT);const[results,setResults]=useState(saved?.results??SRR);const[audit,setAudit]=useState(saved?.audit??SAU);
   const[notifs,setNotifs]=useState(saved?.notifs??SN);
@@ -507,7 +520,8 @@ export default function App(){
     // hourly auto-refresh (no UI change needed there).
     const{data:{subscription}}=supabase.auth.onAuthStateChange((event,session)=>{
       if(event==="SIGNED_IN")resolveProfile(session?.user?.email);
-      else if(event==="SIGNED_OUT")setUser(null);
+      else if(event==="SIGNED_OUT"){setUser(null);setRecoveryMode(false);}
+      else if(event==="PASSWORD_RECOVERY")setRecoveryMode(true);
     });
     return()=>{cancelled=true;subscription.unsubscribe();};
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -599,6 +613,7 @@ export default function App(){
   const goSample=(sid:string)=>{const s=samples.find(x=>x.id===sid);setFocusSample(sid);setFocusCoc(s?.cocId||"");setTab("test")};
 
   if(authLoading)return<Tc.Provider value={ctxVal}><div className={`min-h-screen flex items-center justify-center ${cx(dark).pg}`}><div className={`text-sm ${cx(dark).sub}`}>Loading…</div></div></Tc.Provider>;
+  if(recoveryMode)return<Tc.Provider value={ctxVal}><RecoveryPg onDone={()=>{setRecoveryMode(false);notify("Password updated — you're signed in.");}}/></Tc.Provider>;
   if(!user)return<Tc.Provider value={ctxVal}><LoginPg/></Tc.Provider>;
 
   // Notifications visible to current user
@@ -763,12 +778,14 @@ export default function App(){
         onForceReleaseClaim={async(tid)=>{
           // Phase 3.0 — SUPER_ADMIN escape valve. The RPC verifies the role
           // server-side; we surface the prior owner's name in the audit row
-          // so the override is reviewable after the fact.
-          const t2=tests.find(x=>x.id===tid);
-          const prevOwnerId=t2?.claimedBy;
+          // so the override is reviewable after the fact. The previous owner
+          // id comes from the RPC's return value (authoritative, fresh from
+          // the DB row) — the local `tests` state is never updated by claim
+          // mutations and would report stale / undefined otherwise.
+          let prevOwnerId:string|null=null;
+          if(!(await tryWrite(async()=>{prevOwnerId=(await forceReleaseClaim(tid)).previousOwner;},"force release claim")))return false;
           const prevOwner=users.find(u=>u.id===prevOwnerId);
           const prevName=prevOwner?`${prevOwner.firstName} ${prevOwner.lastName}`:(prevOwnerId||"unknown");
-          if(!(await tryWrite(async()=>{await forceReleaseClaim(tid);},"force release claim")))return false;
           setTests(p=>p.map(x=>x.id===tid?{...x,claimedBy:undefined,claimedAt:undefined}:x));
           log("UPDATE","test",tid,`lock held by ${prevName}`,`force-released by ${user.firstName} ${user.lastName} (SUPER_ADMIN)`);
           notify(`Lock released (was ${prevName})`);
@@ -815,6 +832,23 @@ export default function App(){
           const old=users.find(u=>u.id===uid);
           if(isSupabaseConfigured){try{await updateUser(uid,{isActive:false});}catch(err){console.error("[lims] updateUser(deactivate) failed:",err);notify("Cloud save failed — user not deactivated","err");return;}}
           setUsers(p=>p.map(u=>u.id===uid?{...u,isActive:false}:u));log("UPDATE","user",uid,"active","deactivated");notify(`${old?.firstName} ${old?.lastName} deactivated`);
+        }}
+        onSendPasswordReset={async(email)=>{
+          // Phase 2.3.f — admin-triggered reset for any user. Supabase
+          // sends the email; user clicks the link → lands on RecoveryPg.
+          // Audit-logged so it shows up in the admin's activity feed.
+          // The cooldown check runs before the network call so a rapid
+          // double-click doesn't waste an email quota slot — same lock
+          // also gates the LoginPg Forgot dialog so admin-spam and
+          // self-spam can't team up on a target.
+          if(!isSupabaseConfigured){notify("Supabase not configured","err");return;}
+          const wait=getResetCooldownRemaining(email);
+          if(wait>0){notify(`Wait ${wait}s before resending to ${email}`,"err");return;}
+          try{await sendPasswordReset(email);}
+          catch(err){console.error("[lims] sendPasswordReset failed:",err);notify(`Reset failed — ${(err as Error).message||"unknown"}`,"err");return;}
+          markResetSent(email);
+          log("UPDATE","user",gid(),"",`Password reset email sent to ${email}`);
+          notify(`Reset link sent to ${email}`);
         }}
         onInvite={async(email,password,first,last,role)=>{
           // Phase 2.3.c2 — admin direct create. inviteUser handles signUp
@@ -891,6 +925,13 @@ export default function App(){
    ================================================================ */
 function LoginPg(){
   const{dark,toggle}=useCtx();const t=cx(dark);const[e,sE]=useState("");const[p,sP]=useState("");const[err,sErr]=useState("");const[busy,sBusy]=useState(false);
+  // Phase 2.3.f forgot-password is LoginPg-local: no other component
+  // cares about the input email or the in-flight state, and the actual
+  // PASSWORD_RECOVERY landing is handled by App's RecoveryPg branch.
+  const[forgotOpen,setForgotOpen]=useState(false);
+  const[forgotEmail,setForgotEmail]=useState("");
+  const[forgotBusy,setForgotBusy]=useState(false);
+  const[forgotMsg,setForgotMsg]=useState<{ok:boolean;text:string}|null>(null);
   // Hand the credentials to Supabase Auth. Success drives App.tsx's
   // onAuthStateChange listener, which fetches the public.users profile
   // and flips the `user` state — this component just unblocks.
@@ -907,14 +948,87 @@ function LoginPg(){
     sBusy(false);
     if(error)sErr(error.message);
   };
-  return(<div className={`min-h-screen flex items-center justify-center p-4 ${t.pg}`}><Card className={`w-full max-w-sm ${t.lc}`}><CardHeader className="text-center pb-2"><div className="flex justify-end -mt-2 -mr-2"><button onClick={toggle} className={`p-2 rounded-lg ${dark?"hover:bg-[#1e2836] text-gray-400":"hover:bg-gray-100 text-gray-500"}`}>{dark?<SunI/>:<MnI/>}</button></div><img src={APP_LOGO} alt="LIMS" className="h-20 w-auto mx-auto mb-3"/><CardDescription className={`text-xs ${t.sub}`}>Laboratory Information Management System</CardDescription></CardHeader>
-  <CardContent className="space-y-4 pt-2">
-    {err&&<Alert className={dark?"border-red-800 bg-red-950":"border-red-200 bg-red-50"}><AlertDescription className={`text-xs ${dark?"text-red-300":"text-red-600"}`}>{err}</AlertDescription></Alert>}
-    <div className="space-y-1.5"><Label className={`text-xs ${t.sub}`}>Email</Label><Input className={`text-sm h-9 ${t.inp}`} placeholder="admin@lims.com" value={e} onChange={x=>{sE(x.target.value);sErr("")}} disabled={busy}/></div>
-    <div className="space-y-1.5"><Label className={`text-xs ${t.sub}`}>Password</Label><Input className={`text-sm h-9 ${t.inp}`} type="password" placeholder="admin123" value={p} onChange={x=>{sP(x.target.value);sErr("")}} onKeyDown={x=>x.key==="Enter"&&!busy&&go()} disabled={busy}/></div>
-    <Button className="w-full bg-teal-600 hover:bg-teal-700 text-white lims-btn-press h-10" onClick={go} disabled={busy}>{busy?"Signing in…":"Sign In"}</Button>
-    <Separator className={t.sp}/><div className={`text-xs space-y-0.5 ${t.mut}`}><div className={`font-medium mb-1 ${t.sub}`}>Demo:</div><div>admin@lims.com / admin123</div><div className="opacity-70">(other accounts created via admin invite)</div></div>
-  </CardContent></Card></div>);
+  const sendForgot=async()=>{
+    const email=forgotEmail.trim();
+    if(!email){setForgotMsg({ok:false,text:"Email required"});return;}
+    if(!isSupabaseConfigured){setForgotMsg({ok:false,text:"Supabase not configured"});return;}
+    const wait=getResetCooldownRemaining(email);
+    if(wait>0){setForgotMsg({ok:false,text:`Please wait ${wait}s before requesting another reset for this email.`});return;}
+    setForgotBusy(true);setForgotMsg(null);
+    try{
+      await sendPasswordReset(email);
+      markResetSent(email);
+      // Deliberately phrased as success regardless of whether the email
+      // actually maps to an account — Supabase returns success in both
+      // cases to prevent email enumeration. The user gets the same
+      // message whether their email exists or not.
+      setForgotMsg({ok:true,text:"If that email is registered, a reset link is on its way (check spam too)."});
+    }catch(err){
+      setForgotMsg({ok:false,text:(err as Error).message||"Failed to send"});
+    }finally{setForgotBusy(false);}
+  };
+  const closeForgot=()=>{if(forgotBusy)return;setForgotOpen(false);setForgotMsg(null);setForgotEmail("");};
+  return(<>
+    <div className={`min-h-screen flex items-center justify-center p-4 ${t.pg}`}><Card className={`w-full max-w-sm ${t.lc}`}><CardHeader className="text-center pb-2"><div className="flex justify-end -mt-2 -mr-2"><button onClick={toggle} className={`p-2 rounded-lg ${dark?"hover:bg-[#1e2836] text-gray-400":"hover:bg-gray-100 text-gray-500"}`}>{dark?<SunI/>:<MnI/>}</button></div><img src={APP_LOGO} alt="LIMS" className="h-20 w-auto mx-auto mb-3"/><CardDescription className={`text-xs ${t.sub}`}>Laboratory Information Management System</CardDescription></CardHeader>
+    <CardContent className="space-y-4 pt-2">
+      {err&&<Alert className={dark?"border-red-800 bg-red-950":"border-red-200 bg-red-50"}><AlertDescription className={`text-xs ${dark?"text-red-300":"text-red-600"}`}>{err}</AlertDescription></Alert>}
+      <div className="space-y-1.5"><Label className={`text-xs ${t.sub}`}>Email</Label><Input className={`text-sm h-9 ${t.inp}`} placeholder="admin@lims.com" value={e} onChange={x=>{sE(x.target.value);sErr("")}} disabled={busy}/></div>
+      <div className="space-y-1.5"><Label className={`text-xs ${t.sub}`}>Password</Label><Input className={`text-sm h-9 ${t.inp}`} type="password" placeholder="admin123" value={p} onChange={x=>{sP(x.target.value);sErr("")}} onKeyDown={x=>x.key==="Enter"&&!busy&&go()} disabled={busy}/></div>
+      <Button className="w-full bg-teal-600 hover:bg-teal-700 text-white lims-btn-press h-10" onClick={go} disabled={busy}>{busy?"Signing in…":"Sign In"}</Button>
+      <button type="button" onClick={()=>{setForgotEmail(e);setForgotOpen(true)}} className={`text-xs ${t.lnk} underline self-start`}>Forgot password?</button>
+      <Separator className={t.sp}/><div className={`text-xs space-y-0.5 ${t.mut}`}><div className={`font-medium mb-1 ${t.sub}`}>Demo:</div><div>admin@lims.com / admin123</div><div className="opacity-70">(other accounts created via admin invite)</div></div>
+    </CardContent></Card></div>
+    <Dialog open={forgotOpen} onOpenChange={o=>{if(!o)closeForgot()}}>
+      <DialogContent className={`max-w-sm ${cx(dark).dlg}`}>
+        <DialogHeader>
+          <DialogTitle className="text-base font-semibold">Reset your password</DialogTitle>
+          <DialogDescription className="text-sm text-gray-500">Enter your email and we'll send a reset link.</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3 py-2">
+          <div className="space-y-1"><Label className={`text-xs ${t.sub}`}>Email</Label><Input className={`text-sm h-9 ${t.inp}`} type="email" placeholder="you@example.com" value={forgotEmail} onChange={x=>{setForgotEmail(x.target.value);setForgotMsg(null)}} onKeyDown={x=>x.key==="Enter"&&!forgotBusy&&sendForgot()} disabled={forgotBusy} autoFocus/></div>
+          {forgotMsg&&<div className={`text-xs p-2 rounded border ${forgotMsg.ok?(dark?"border-emerald-800 bg-emerald-950/40 text-emerald-300":"border-emerald-200 bg-emerald-50 text-emerald-700"):t.wrn}`}>{forgotMsg.text}</div>}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" size="sm" className="text-xs h-8" onClick={closeForgot} disabled={forgotBusy}>Close</Button>
+          <Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white lims-btn-press text-xs h-8" onClick={sendForgot} disabled={forgotBusy||!forgotEmail.trim()}>{forgotBusy?"Sending…":"Send reset link"}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </>);
+}
+
+/* ================================================================
+   PASSWORD RECOVERY — landing page after the reset email link
+   ================================================================ */
+function RecoveryPg({onDone}:{onDone:()=>void}){
+  const{dark,toggle}=useCtx();const t=cx(dark);
+  const[p,sP]=useState("");const[p2,sP2]=useState("");const[err,sErr]=useState("");const[busy,sBusy]=useState(false);
+  const go=async()=>{
+    if(p.length<6){sErr("Password must be at least 6 characters");return;}
+    if(p!==p2){sErr("Passwords don't match");return;}
+    sBusy(true);sErr("");
+    const{error}=await supabase.auth.updateUser({password:p});
+    sBusy(false);
+    if(error){sErr(error.message);return;}
+    onDone();
+  };
+  const signOut=async()=>{await supabase.auth.signOut().catch(()=>{})};
+  return(<div className={`min-h-screen flex items-center justify-center p-4 ${t.pg}`}>
+    <Card className={`w-full max-w-sm ${t.lc}`}>
+      <CardHeader className="text-center pb-2">
+        <div className="flex justify-end -mt-2 -mr-2"><button onClick={toggle} className={`p-2 rounded-lg ${dark?"hover:bg-[#1e2836] text-gray-400":"hover:bg-gray-100 text-gray-500"}`}>{dark?<SunI/>:<MnI/>}</button></div>
+        <img src={APP_LOGO} alt="LIMS" className="h-20 w-auto mx-auto mb-3"/>
+        <CardDescription className={`text-xs ${t.sub}`}>Set a new password</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4 pt-2">
+        {err&&<Alert className={dark?"border-red-800 bg-red-950":"border-red-200 bg-red-50"}><AlertDescription className={`text-xs ${dark?"text-red-300":"text-red-600"}`}>{err}</AlertDescription></Alert>}
+        <div className="space-y-1.5"><Label className={`text-xs ${t.sub}`}>New password (min 6 chars)</Label><Input className={`text-sm h-9 ${t.inp}`} type="password" value={p} onChange={x=>{sP(x.target.value);sErr("")}} disabled={busy} autoFocus/></div>
+        <div className="space-y-1.5"><Label className={`text-xs ${t.sub}`}>Confirm new password</Label><Input className={`text-sm h-9 ${t.inp}`} type="password" value={p2} onChange={x=>{sP2(x.target.value);sErr("")}} onKeyDown={x=>x.key==="Enter"&&!busy&&go()} disabled={busy}/></div>
+        <Button className="w-full bg-teal-600 hover:bg-teal-700 text-white lims-btn-press h-10" onClick={go} disabled={busy||!p||!p2}>{busy?"Updating…":"Update password"}</Button>
+        <button type="button" onClick={signOut} className={`text-xs ${t.lnk} underline self-start`}>Cancel and sign out</button>
+      </CardContent>
+    </Card>
+  </div>);
 }
 
 /* ================================================================
@@ -1307,16 +1421,16 @@ function TestPg({cocs,samples,tests,results,users,currentUser,onInput,onUpdate,o
   // here, and TTL (3 min) cleans up if the browser kills it.
   useEffect(()=>{
     if(!iid)return;
-    const tid=iid;const userId=currentUser.id;
-    const beat=setInterval(()=>{refreshClaim(tid,userId).catch(err=>console.error("[lims] claim heartbeat failed:",err))},CLAIM_HEARTBEAT_MS);
-    const onUnload=()=>{releaseClaim(tid,userId).catch(()=>{})};
+    const tid=iid;
+    const beat=setInterval(()=>{refreshClaim(tid).catch(err=>console.error("[lims] claim heartbeat failed:",err))},CLAIM_HEARTBEAT_MS);
+    const onUnload=()=>{releaseClaim(tid).catch(()=>{})};
     window.addEventListener("beforeunload",onUnload);
     return()=>{
       clearInterval(beat);
       window.removeEventListener("beforeunload",onUnload);
-      releaseClaim(tid,userId).catch(err=>console.error("[lims] claim release failed:",err));
+      releaseClaim(tid).catch(err=>console.error("[lims] claim release failed:",err));
     };
-  },[iid,currentUser.id]);
+  },[iid]);
 
   const openInput=async(tid:string,tt2:string)=>{
     // Claim the test row before opening the dialog. On collision, surface
@@ -2376,7 +2490,7 @@ function ReportPg({cocs,samples,tests,results,users}:{cocs:COC[];samples:Sample[
 /* ================================================================
    USERS
    ================================================================ */
-function UserPg({users,me,onRole,onEditUser,onDeactivate,onInvite,onResetSystem}:{users:User[];me:User;onRole:(uid:string,or:string,nr:string)=>void;onEditUser:(uid:string,upd:Partial<User>)=>void;onDeactivate:(uid:string)=>void;onInvite:(email:string,password:string,first:string,last:string,role:string)=>Promise<boolean>;onResetSystem:()=>void}){
+function UserPg({users,me,onRole,onEditUser,onDeactivate,onInvite,onSendPasswordReset,onResetSystem}:{users:User[];me:User;onRole:(uid:string,or:string,nr:string)=>void;onEditUser:(uid:string,upd:Partial<User>)=>void;onDeactivate:(uid:string)=>void;onInvite:(email:string,password:string,first:string,last:string,role:string)=>Promise<boolean>;onSendPasswordReset:(email:string)=>Promise<void>;onResetSystem:()=>void}){
   const{dark}=useCtx();const t=cx(dark);
   const[editU,setEditU]=useState<User|null>(null);
   const[ef,setEf]=useState({fn:"",ln:"",e:""});
@@ -2471,7 +2585,7 @@ function UserPg({users,me,onRole,onEditUser,onDeactivate,onInvite,onResetSystem}
               <div className="flex items-center gap-2"><span className={`text-xs ${t.mut} w-20`}>Email</span><span className="text-sm font-mono flex-1 truncate">{invDone.email}</span><Button variant="outline" size="sm" className="text-xs h-7" onClick={()=>copyText(invDone.email)}>Copy</Button></div>
               <div className="flex items-center gap-2"><span className={`text-xs ${t.mut} w-20`}>Password</span><span className="text-sm font-mono flex-1 truncate">{invDone.password}</span><Button variant="outline" size="sm" className="text-xs h-7" onClick={()=>copyText(invDone.password)}>Copy</Button></div>
             </div>
-            <div className={`text-xs p-2 rounded border ${t.wrn}`}>To change this password later: Supabase Dashboard → Authentication → Users → pick the user → "Send password recovery". An in-app reset button is not available yet.</div>
+            <div className={`text-xs p-2 rounded border ${t.wrn}`}>To change this password later, click the "Reset" button on the user's row below — sends a reset email to their inbox.</div>
           </div>
           <DialogFooter className="gap-2">
             <Button variant="outline" size="sm" className="text-xs h-8" onClick={()=>{setInvDone(null);setInv({email:"",first:"",last:"",role:"STAFF",password:""})}}>Invite another</Button>
@@ -2489,7 +2603,7 @@ function UserPg({users,me,onRole,onEditUser,onDeactivate,onInvite,onResetSystem}
         <div className="space-y-3 py-2">
           <div className="grid grid-cols-2 gap-3"><div className="space-y-1"><Label className={`text-xs ${t.sub}`}>First Name</Label><Input className={`text-sm h-9 ${t.inp}`} value={ef.fn} onChange={e=>setEf(p=>({...p,fn:e.target.value}))}/></div><div className="space-y-1"><Label className={`text-xs ${t.sub}`}>Last Name</Label><Input className={`text-sm h-9 ${t.inp}`} value={ef.ln} onChange={e=>setEf(p=>({...p,ln:e.target.value}))}/></div></div>
           <div className="space-y-1"><Label className={`text-xs ${t.sub}`}>Email</Label><Input className={`text-sm h-9 ${t.inp}`} value={ef.e} onChange={e=>setEf(p=>({...p,e:e.target.value}))}/></div>
-          <div className={`text-xs ${t.mut} leading-relaxed border-t pt-2 ${dark?"border-[#2a3346]":"border-gray-200"}`}>To change this user's password, go to Supabase Dashboard → Authentication → Users → pick the user → "Send password recovery". The user will get an email with a reset link.</div>
+          <div className={`text-xs ${t.mut} leading-relaxed border-t pt-2 ${dark?"border-[#2a3346]":"border-gray-200"}`}>To change this user's password, click the "Reset" button on their row in the user list — they'll get a reset email with a link to set a new password.</div>
         </div>
         <DialogFooter><Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white lims-btn-press text-xs h-8" onClick={()=>{if(editU){onEditUser(editU.id,{firstName:ef.fn,lastName:ef.ln,email:ef.e});setEditU(null)}}}>Save</Button></DialogFooter>
       </DialogContent>
@@ -2503,6 +2617,7 @@ function UserPg({users,me,onRole,onEditUser,onDeactivate,onInvite,onResetSystem}
         <TableCell>{canEdit?<Select value={u.role} onValueChange={v=>onRole(u.id,u.role,v)}><SelectTrigger className={`text-sm h-8 w-36 ${t.sel}`}><SelectValue/></SelectTrigger><SelectContent className={t.sc}><SelectItem value="STAFF" className="text-xs">STAFF</SelectItem><SelectItem value="ADMIN" className="text-xs">ADMIN</SelectItem>{me.role==="SUPER_ADMIN"&&<SelectItem value="SUPER_ADMIN" className="text-xs">SUPER_ADMIN</SelectItem>}</SelectContent></Select>:u.id===me.id?<span className={`text-xs ${t.mut}`}>You</span>:<span className={`text-xs ${t.mut}`}>No permission</span>}</TableCell>
         <TableCell>{me.role==="SUPER_ADMIN"&&<div className="flex gap-1">
           <button className={`text-xs px-2 py-1 rounded border transition ${dark?"border-[#2a3346] hover:bg-[#1e2836] text-blue-400":"border-gray-200 hover:bg-gray-50 text-blue-600"}`} onClick={()=>{setEditU(u);setEf({fn:u.firstName,ln:u.lastName,e:u.email})}}>Edit</button>
+          <button className={`text-xs px-2 py-1 rounded border transition ${dark?"border-amber-900 hover:bg-amber-950/40 text-amber-400":"border-amber-200 hover:bg-amber-50 text-amber-600"}`} onClick={()=>onSendPasswordReset(u.email)} title="Send password reset email">Reset</button>
           {u.id!==me.id&&<button className={`text-xs px-2 py-1 rounded border transition ${dark?"border-red-900 hover:bg-red-950/40 text-red-400":"border-red-200 hover:bg-red-50 text-red-500"}`} onClick={()=>del.requestDelete("Deactivate User",`Deactivate ${u.firstName} ${u.lastName}? They will no longer be able to log in. All their data and audit records are preserved.`,()=>onDeactivate(u.id))}>Deactivate</button>}
         </div>}</TableCell>
       </TableRow>})}</TableBody></Table></CardContent></Card>

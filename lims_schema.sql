@@ -10,7 +10,8 @@ CREATE TABLE users (
     email           VARCHAR(255) NOT NULL UNIQUE,
     first_name      VARCHAR(100) NOT NULL,
     last_name       VARCHAR(100) NOT NULL,
-    pwd_hash        VARCHAR(255) NOT NULL,
+    -- Phase 2.3.e dropped pwd_hash. Passwords are owned by Supabase Auth
+    -- (auth.users.encrypted_password) and never mirrored into public.users.
     role            VARCHAR(20)  NOT NULL DEFAULT 'STAFF',
     is_active       BOOLEAN      NOT NULL DEFAULT TRUE,
     created_at      TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,

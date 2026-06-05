@@ -116,10 +116,93 @@ END;
 $$;
 
 -- ------------------------------------------------------------
--- 4. Grants
+-- 4. refresh_test_claim() — JWT-gated heartbeat
+--
+-- The old client-side path was `update test set claimed_at = now()
+-- where id = ? and claimed_by = <userId>`, with userId supplied by
+-- the caller. Anyone authenticated could pass another user's id and
+-- extend their claim. This RPC closes the gap: the holder is read
+-- from current_user_id() server-side, never from the request body.
+-- Returns TRUE if we still owned the lock, FALSE otherwise.
+-- ------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.refresh_test_claim(
+  p_test_id TEXT
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_me TEXT := public.current_user_id();
+BEGIN
+  IF v_me IS NULL THEN
+    RETURN FALSE;
+  END IF;
+  UPDATE public.test
+  SET claimed_at = NOW()
+  WHERE id = p_test_id AND claimed_by = v_me;
+  RETURN FOUND;
+END;
+$$;
+
+-- ------------------------------------------------------------
+-- 5. release_test_claim() — JWT-gated explicit release
+--
+-- Same threat model as refresh_test_claim: without server-side
+-- guard, an authenticated client could pass another user's id to
+-- release their lock and race to claim. SECURITY DEFINER + the
+-- column-level GRANT lockdown below make this RPC the only path
+-- that can touch claimed_by/claimed_at as a non-SUPER_ADMIN caller.
+-- ------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.release_test_claim(
+  p_test_id TEXT
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_me TEXT := public.current_user_id();
+BEGIN
+  IF v_me IS NULL THEN
+    RETURN FALSE;
+  END IF;
+  UPDATE public.test
+  SET claimed_by = NULL, claimed_at = NULL
+  WHERE id = p_test_id AND claimed_by = v_me;
+  RETURN FOUND;
+END;
+$$;
+
+-- ------------------------------------------------------------
+-- 6. Grants
 -- ------------------------------------------------------------
 GRANT EXECUTE ON FUNCTION public.try_claim_test(TEXT, INT)         TO authenticated;
+GRANT EXECUTE ON FUNCTION public.refresh_test_claim(TEXT)          TO authenticated;
+GRANT EXECUTE ON FUNCTION public.release_test_claim(TEXT)          TO authenticated;
 GRANT EXECUTE ON FUNCTION public.force_release_test_claim(TEXT)    TO authenticated;
+
+-- ------------------------------------------------------------
+-- 7. Column-level UPDATE lockdown — defense in depth
+--
+-- The RPCs above only matter if the direct table UPDATE path is
+-- closed; otherwise an attacker can sidestep them with
+-- `supabase.from('test').update({claimed_by: null}).eq('id', ?)`
+-- and the existing test_update RLS (USING true) would let it
+-- through. Revoking table-wide UPDATE and re-granting on the
+-- operational columns only means claimed_by / claimed_at can be
+-- written exclusively by the SECURITY DEFINER RPCs (which run as
+-- the function owner and bypass column ACLs).
+--
+-- If a new mutable column is added to test, append it to the GRANT
+-- list below. Forgetting will surface as "permission denied for
+-- column X" the first time the app tries to write it.
+-- ------------------------------------------------------------
+REVOKE UPDATE ON public.test FROM authenticated;
+GRANT UPDATE (status, voided_by, voided_at, void_reason, amount_used)
+  ON public.test TO authenticated;
 
 -- ============================================================
 -- END Phase 3.0
