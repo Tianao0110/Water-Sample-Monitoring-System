@@ -1,8 +1,20 @@
 -- ============================================================
--- LIMS Database Schema v3.1
--- Changes from v3.0: users.is_active, coc.coc_status,
--- test VOIDED status + void columns, result.amendment_reason,
--- additional performance indexes
+-- LIMS Database Schema (current state — all phases applied)
+--
+-- Fresh install order:
+--   1. lims_schema.sql               (this file)
+--   2. rls_policies.sql              (Phase 2.3.d)
+--   3. phase2_3_c2_invite.sql        (auth trigger)
+--   4. phase3_0_claim_lock.sql       (claim RPCs + column GRANTs)
+--   5. phase3_1_optimistic_concurrency.sql (version bump + final-coc trigger)
+--   6. seed_demo_data.sql            (demo accounts + methods)
+-- See SETUP.md for the full bootstrap walkthrough.
+--
+-- Existing installs: re-running this file on a DB that already has
+-- these tables fails (no IF NOT EXISTS on CREATE TABLE). For
+-- upgrades, run only the new phase*.sql migration that ships with
+-- the version you're upgrading to. CHANGELOG.md lists what each
+-- phase added.
 -- ============================================================
 
 CREATE TABLE users (
@@ -45,6 +57,8 @@ CREATE TABLE sample (
     sampling_point  VARCHAR(255),
     matrix          VARCHAR(50)  NOT NULL DEFAULT 'Water',
     sampled_time    TIMESTAMP,
+    initial_amount  DECIMAL(10,2),                   -- v3.1.1 sample amount tracking
+    amount_unit     VARCHAR(10)  DEFAULT 'mL',       -- v3.1.1 sample amount tracking
     CONSTRAINT fk_sample_coc FOREIGN KEY (coc_id) REFERENCES coc(id)
 );
 CREATE INDEX idx_sample_coc ON sample(coc_id);
@@ -86,8 +100,10 @@ CREATE TABLE test (
     voided_by                VARCHAR(36),
     voided_at                TIMESTAMP,
     void_reason              TEXT,
+    amount_used              DECIMAL(10,2),   -- v3.1.1 sample amount tracking
     claimed_by               VARCHAR(36),     -- Phase 3.0 input claim lock
     claimed_at               TIMESTAMP,       -- Phase 3.0 input claim lock
+    record_version           INT          NOT NULL DEFAULT 1,  -- Phase 3.1 optimistic concurrency
     created_at               TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_test_sample  FOREIGN KEY (sample_id)  REFERENCES sample(id),
     CONSTRAINT fk_test_method  FOREIGN KEY (method_id)  REFERENCES analytical_method(id),
@@ -112,9 +128,15 @@ CREATE TABLE result (
     amended_by               VARCHAR(36),
     amended_at               TIMESTAMP,
     amendment_reason         TEXT,
+    record_version           INT          NOT NULL DEFAULT 1,  -- Phase 3.1 optimistic concurrency
     created_at               TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT fk_result_test FOREIGN KEY (test_id) REFERENCES test(id),
-    CONSTRAINT fk_result_amender FOREIGN KEY (amended_by) REFERENCES users(id)
+    CONSTRAINT fk_result_test    FOREIGN KEY (test_id)    REFERENCES test(id),
+    CONSTRAINT fk_result_amender FOREIGN KEY (amended_by) REFERENCES users(id),
+    -- Phase 3.1: two stale dialogs each INSERT-ing a value for the same
+    -- parameter on the same test used to silently produce two rows
+    -- with different ids. UNIQUE makes the second INSERT raise 23505,
+    -- which api/results.ts re-throws as DuplicateResultError.
+    CONSTRAINT uq_result_test_param UNIQUE (test_id, param_name)
 );
 CREATE INDEX idx_result_test ON result(test_id);
 CREATE INDEX idx_result_param ON result(param_name);
@@ -154,30 +176,47 @@ CREATE INDEX idx_notif_read ON notification(is_read);
 CREATE INDEX idx_notif_time ON notification(created_at);
 
 -- ============================================================
--- MIGRATION from v3.0 to v3.1 (run on existing databases)
+-- Historical migrations (for reference)
+--
+-- The CREATE TABLE definitions above already include every column
+-- the application currently uses. The list below documents what was
+-- added when, so an existing install upgrading from an earlier
+-- version can re-run only the migration steps it's missing rather
+-- than trying to diff CREATE TABLE statements.
+--
+-- All ALTER snippets are idempotent (IF NOT EXISTS / IF EXISTS
+-- guards) so re-running a previously-applied step is a no-op.
 -- ============================================================
--- ALTER TABLE users ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT TRUE;
--- ALTER TABLE coc ADD COLUMN coc_status VARCHAR(20) NOT NULL DEFAULT 'IN_PROGRESS';
--- ALTER TABLE test ADD COLUMN voided_by VARCHAR(36) REFERENCES users(id);
--- ALTER TABLE test ADD COLUMN voided_at TIMESTAMP;
--- ALTER TABLE test ADD COLUMN void_reason TEXT;
--- ALTER TABLE test DROP CONSTRAINT chk_test_status;
--- ALTER TABLE test ADD CONSTRAINT chk_test_status CHECK (status IN ('PENDING', 'COMPLETED', 'VOIDED'));
--- ALTER TABLE result ADD COLUMN amendment_reason TEXT;
 
--- Seed data lives in seed_demo_data.sql — run that after this file.
--- (Previously contained an older inline seed of 3 users + 5 methods;
---  removed to avoid ID/name conflicts with the canonical 8-method seed.)
-
--- v3.1.1 additions: Sample amount tracking
--- ALTER TABLE sample ADD COLUMN initial_amount DECIMAL(10,2);
--- ALTER TABLE sample ADD COLUMN amount_unit VARCHAR(10) DEFAULT 'mL';
--- ALTER TABLE test ADD COLUMN amount_used DECIMAL(10,2);
-
--- v3.2 additions: Phase 3.0 input claim lock.
--- The columns / index below are applied by phase3_0_claim_lock.sql
--- (idempotent), which ALSO installs the try_claim_test and
--- force_release_test_claim RPCs. Run that file once on existing DBs.
--- ALTER TABLE test ADD COLUMN claimed_by VARCHAR(36) REFERENCES users(id);
--- ALTER TABLE test ADD COLUMN claimed_at TIMESTAMP;
--- CREATE INDEX idx_test_claim ON test(claimed_by, claimed_at);
+-- v3.1 (initial): adds amendment_reason, void columns, coc_status, is_active
+--   ALTER TABLE users  ADD COLUMN IF NOT EXISTS is_active   BOOLEAN NOT NULL DEFAULT TRUE;
+--   ALTER TABLE coc    ADD COLUMN IF NOT EXISTS coc_status  VARCHAR(20) NOT NULL DEFAULT 'IN_PROGRESS';
+--   ALTER TABLE test   ADD COLUMN IF NOT EXISTS voided_by   VARCHAR(36) REFERENCES users(id);
+--   ALTER TABLE test   ADD COLUMN IF NOT EXISTS voided_at   TIMESTAMP;
+--   ALTER TABLE test   ADD COLUMN IF NOT EXISTS void_reason TEXT;
+--   ALTER TABLE result ADD COLUMN IF NOT EXISTS amendment_reason TEXT;
+--
+-- v3.1.1: sample amount tracking
+--   ALTER TABLE sample ADD COLUMN IF NOT EXISTS initial_amount DECIMAL(10,2);
+--   ALTER TABLE sample ADD COLUMN IF NOT EXISTS amount_unit    VARCHAR(10) DEFAULT 'mL';
+--   ALTER TABLE test   ADD COLUMN IF NOT EXISTS amount_used    DECIMAL(10,2);
+--
+-- Phase 2.3.e: drop pwd_hash (applied by seed_demo_data.sql)
+--   ALTER TABLE users  DROP COLUMN IF EXISTS pwd_hash;
+--
+-- Phase 3.0: input claim lock (applied by phase3_0_claim_lock.sql)
+--   ALTER TABLE test ADD COLUMN IF NOT EXISTS claimed_by VARCHAR(36) REFERENCES users(id);
+--   ALTER TABLE test ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMP;
+--   CREATE INDEX IF NOT EXISTS idx_test_claim ON test(claimed_by, claimed_at);
+--   -- plus try_claim_test / refresh_test_claim / release_test_claim /
+--   -- force_release_test_claim RPCs and a column-level UPDATE lockdown
+--   -- on test.claimed_by / claimed_at.
+--
+-- Phase 3.1: optimistic concurrency + FINAL COC immutability
+--           (applied by phase3_1_optimistic_concurrency.sql)
+--   ALTER TABLE test   ADD COLUMN IF NOT EXISTS record_version INT NOT NULL DEFAULT 1;
+--   ALTER TABLE result ADD COLUMN IF NOT EXISTS record_version INT NOT NULL DEFAULT 1;
+--   ALTER TABLE result ADD CONSTRAINT uq_result_test_param UNIQUE (test_id, param_name);
+--   -- plus bump_test_version / bump_result_version BEFORE UPDATE triggers
+--   -- and reject_writes_on_final_coc BEFORE INSERT/UPDATE trigger on
+--   -- result + test.

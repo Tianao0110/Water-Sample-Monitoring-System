@@ -1451,6 +1451,42 @@ function TestPg({cocs,samples,tests,results,users,currentUser,onInput,onUpdate,o
     };
   },[iid]);
 
+  // Pre-built lookup maps for the per-test card render. Without these,
+  // each row in {sTests.map(...)} re-ran `methods.find` (O(M)) +
+  // `methodParams.filter(...).sort(...)` (O(P log P)) + `results.filter`
+  // (O(R)) on every render, which visibly stalled COCs with many tests
+  // (the seed alone is 165 method_params). useMemo collapses each to a
+  // single pass over the source array on hydration / mutation.
+  const methodByName=useMemo(()=>{
+    // First-match-wins to preserve the original `methods.find(x => x.name === ...)`
+    // semantics; methods with the same name but different versions both
+    // land here, and the per-test method_version_snapshot still selects
+    // the right param set via paramsByMethodVersion below.
+    const m=new Map<string,AnalyticalMethod>();
+    for(const meth of methods)if(!m.has(meth.name))m.set(meth.name,meth);
+    return m;
+  },[methods]);
+  const paramsByMethodVersion=useMemo(()=>{
+    const map=new Map<string,MethodParam[]>();
+    for(const p of methodParams){
+      const key=p.methodId+':'+p.methodVersion;
+      let arr=map.get(key);
+      if(!arr){arr=[];map.set(key,arr);}
+      arr.push(p);
+    }
+    for(const arr of map.values())arr.sort((a,b)=>a.sortOrder-b.sortOrder);
+    return map;
+  },[methodParams]);
+  const resultsByTestId=useMemo(()=>{
+    const map=new Map<string,Result[]>();
+    for(const r of results){
+      let arr=map.get(r.testId);
+      if(!arr){arr=[];map.set(r.testId,arr);}
+      arr.push(r);
+    }
+    return map;
+  },[results]);
+
   const openInput=async(tid:string,tt2:string)=>{
     // Claim the test row before opening the dialog. On collision, surface
     // the "Locked by X" modal instead. Self re-acquire is silent (RPC
@@ -1480,11 +1516,11 @@ function TestPg({cocs,samples,tests,results,users,currentUser,onInput,onUpdate,o
     }
     const test=tests.find(x=>x.id===tid);
     const mVer=test?.methodVersionSnapshot;
-    const m=methods.find(x=>x.name===tt2);
+    const m=methodByName.get(tt2);
     let params:MethodParam[]=[];
-    if(m&&mVer){params=methodParams.filter(p=>p.methodId===m.id&&p.methodVersion===mVer).sort((a,b)=>a.sortOrder-b.sortOrder);}
+    if(m&&mVer){params=paramsByMethodVersion.get(m.id+':'+mVer)??[];}
     if(!params.length){params=getCurrentParams(methods,methodParams,tt2);}
-    const existingParams=results.filter(r=>r.testId===tid).map(r=>r.paramName);
+    const existingParams=(resultsByTestId.get(tid)??[]).map(r=>r.paramName);
     let available:{p:string;u:string;gv?:number;go?:string}[]=[];
     if(params.length){available=params.filter(p=>!existingParams.includes(p.name)).map(p=>({p:p.name,u:p.unit,gv:p.guidelineValue,go:p.guidelineOp}));}
     else{const def=TEST_TYPES[tt2];available=def?def.params.filter(p=>!existingParams.includes(p.name)).map(p=>({p:p.name,u:p.unit,gv:p.guideline,go:p.guidelineOp})):[];}
@@ -1953,10 +1989,10 @@ function TestPg({cocs,samples,tests,results,users,currentUser,onInput,onUpdate,o
               <div className="flex items-center gap-3"><span className={`text-sm font-mono font-semibold ${t.mn}`}>{sample.sampleId}</span><span className={`text-sm ${t.mut}`}>{sample.samplingPoint}</span>{(()=>{const used=sTests.reduce((sum,x)=>sum+(x.amountUsed||0),0);const rem=sample.initialAmount?sample.initialAmount-used:undefined;return sample.initialAmount?<span className={`text-xs font-mono ${t.sub} cursor-pointer underline decoration-dotted`} onClick={()=>setAmtEdit({type:"sample",id:sample.id,label:`${sample.sampleId} — Initial Amount`,unit:sample.amountUnit||"mL",value:String(sample.initialAmount)})}>{rem}/{sample.initialAmount} {sample.amountUnit||"mL"} remaining</span>:<button className={`text-xs ${t.lnk}`} onClick={()=>setAmtEdit({type:"sample",id:sample.id,label:`${sample.sampleId} — Initial Amount`,unit:"mL",value:"500"})}>+ Set amount</button>})()}</div>
               {isAdmin&&<button onClick={()=>{setAddMethodSample(sample.id);setAddMethodSel([])}} className={`text-xs px-2 py-1 rounded border transition ${dark?"border-[#2a3346] hover:bg-[#1e2836] text-gray-400":"border-[#dde1e8] hover:bg-[#f0f2f5] text-gray-500"}`}>+ Add Method</button>}
             </div>
-            {sTests.map(test=>{const tr=results.filter(r=>r.testId===test.id);const fl=tr.filter(r=>checkR(r.paramName,r.value,r)==="fail").length;const mVer=test.methodVersionSnapshot?` v${test.methodVersionSnapshot}`:"";
+            {sTests.map(test=>{const tr=resultsByTestId.get(test.id)??[];const fl=tr.filter(r=>checkR(r.paramName,r.value,r)==="fail").length;const mVer=test.methodVersionSnapshot?` v${test.methodVersionSnapshot}`:"";
               const existingPs=tr.map(r=>r.paramName);
-              const m2=methods.find(x=>x.name===test.testType);
-              const allPs=m2?methodParams.filter(p=>p.methodId===m2.id&&p.methodVersion===(test.methodVersionSnapshot||m2.version)).sort((a,b)=>a.sortOrder-b.sortOrder):TEST_TYPES[test.testType]?.params||[];
+              const m2=methodByName.get(test.testType);
+              const allPs=m2?(paramsByMethodVersion.get(m2.id+':'+(test.methodVersionSnapshot||m2.version))??[]):(TEST_TYPES[test.testType]?.params||[]);
               const totalParams=allPs.length;const filledParams=existingPs.length;
               const missingCount=totalParams-filledParams;
               const isEmpty=tr.length===0;
