@@ -7,15 +7,6 @@ For shipped work, see `CHANGELOG.md`.
 
 ## In scope — to do
 
-### Phase 3.2 — Realtime broadcast
-Live "Locked by X" indicator that updates across all open sessions
-without requiring a click. Builds on Phase 3.0 by subscribing to
-Supabase Realtime changes on the `test` table; when a `claimed_by`
-event fires server-side, every open browser updates the affected
-test card immediately. Today the status only refreshes when the user
-clicks Input — adding live awareness removes the "wait, who's editing
-this?" surprise.
-
 ### Phase 3.4 — Split `src/App.tsx`
 The single-file App is now ~3,000 lines holding every page, every
 event handler, and every dialog. Splitting into per-page files
@@ -260,7 +251,7 @@ to "actually deployed to a real lab":
 |-------|--------|------------------|
 | 0 → 3.1 | Shipped | `CHANGELOG.md` |
 | 2.3.g + 3.3 | Shipped (3.3 online path; offline-reconnect deferred) | `CHANGELOG.md` |
-| 3.2 | Planned | this file |
+| 3.2 | Shipped | `CHANGELOG.md` |
 | 3.4 | Planned | this file |
 | 3.5 | Planned | this file |
 | 4.0 | Designed only | this file |

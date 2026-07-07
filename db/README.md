@@ -14,6 +14,7 @@ to the next number once the previous one finishes without errors.
 | 06 | `06_seed_data.sql` | The starter dataset: one admin user, eight analytical methods, ~165 parameters. |
 | 07 | `07_account_approval.sql` | New sign-ups start as "pending" and can't log in until an admin approves them — closes the open sign-up hole. |
 | 08 | `08_conflict_queue.sql` | When two people edit the same result and one loses the race, the change is parked here for an admin to sort out instead of being dropped. |
+| 09 | `09_realtime.sql` | Turns on live updates so the "in use" lock, the pending-approval list, and the conflict queue refresh across open browsers without a manual click. |
 
 ## Re-running
 
@@ -34,6 +35,7 @@ Earlier files build the foundation each later file depends on:
 - 06 references every table and uses `ON CONFLICT DO NOTHING` so a partial re-run is harmless.
 - 07 alters `users` (created in 01) and replaces the sign-up trigger from 03. It backfills then drops the old `is_active` column, so on an **existing** database this is the only file you need to run for the pending-approval feature.
 - 08 adds the `conflict_queue` table and references `users` (01) plus the `is_admin_or_super()` / `current_user_id()` helpers (02). Purely additive — safe to run on a live database without downtime.
+- 09 adds `test` / `users` (01) and `conflict_queue` (08) to the Realtime publication. Additive and idempotent; run it after 08 so the conflict table exists.
 
 If you skip 02 the rest still works for `admin@lims.com` (the seed
 user) but no real auth flow can succeed. If you skip 03, the admin

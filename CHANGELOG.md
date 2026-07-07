@@ -3,11 +3,32 @@
 Phase-by-phase summary of what each delivery added. Chronological order
 within v3.x; newer phases appear at the top.
 
-For what's **planned** (Phase 3.2 Realtime, Phase 3.4 App.tsx split,
-Phase 3.5 render pass) and **designed but out of scope** (Phase 4.0
-Archive, Phase 5.0 Production hardening), see `ROADMAP.md`.
+For what's **planned** (Phase 3.4 App.tsx split, Phase 3.5 render pass)
+and **designed but out of scope** (Phase 4.0 Archive, Phase 5.0
+Production hardening), see `ROADMAP.md`.
 
 ---
+
+## Phase 3.2 — Realtime broadcast
+
+Live cross-session updates via Supabase Realtime, so the claim lock, the
+pending-account queue, and the conflict queue refresh without a manual
+click.
+
+- `db/09_realtime.sql` adds `test`, `users`, `conflict_queue` to the
+  `supabase_realtime` publication. A client subscription does a debounced
+  (400 ms) refetch of the changed table — the debounce coalesces the 30 s
+  claim-heartbeat bursts. Deliberately NOT `result`: auto-refreshing it
+  would keep `record_version` fresh and suppress the Phase 3.3 conflicts.
+- PENDING test cards show a live "🔒 In use · <name> · <expiry>" badge and
+  hide the Input button when another session holds the claim, instead of
+  only discovering the lock on click (Phase 3.0).
+- Pending Reviews (accounts + conflicts) update live; the Refresh button
+  stays as a fallback.
+
+Also fixes a pre-existing login bug: Supabase hydration ran once on mount
+(before auth), so a cold login showed no data until a manual refresh. It
+now waits for the session and re-runs the moment login resolves.
 
 ## Phase 3.3 — Conflict resolution queue
 

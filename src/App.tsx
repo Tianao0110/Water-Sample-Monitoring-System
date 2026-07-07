@@ -458,6 +458,14 @@ export default function App(){
   // (Phase 2.2 close-out: all 9 tables are now Supabase-backed.)
   useEffect(()=>{
     if(!isSupabaseConfigured){console.warn("[lims] Supabase not configured — running in localStorage-only mode");return;}
+    // Wait for an authenticated session before hydrating. The RLS SELECT
+    // policies grant only `authenticated`, so a fetch fired before login
+    // comes back empty and (for the unconditionally-overridden business
+    // tables) wipes the localStorage paint — which showed up as "no data
+    // until I refresh once after logging in". Keying this effect on
+    // user?.id re-runs it the instant login resolves (and the supabase
+    // client already carries the session token by then).
+    if(!user)return;
     (async()=>{
       const[uRes,mRes,mpRes,cRes,sRes,tRes,rRes,aRes,nRes,cfRes]=await Promise.allSettled([
         listUsers(),listMethods(),listMethodParams(),
@@ -480,7 +488,29 @@ export default function App(){
       console.info(`[lims] hydrated from Supabase: ${fmt(uRes)} users, ${fmt(mRes)} methods, ${fmt(mpRes)} params, ${fmt(cRes)} cocs, ${fmt(sRes)} samples, ${fmt(tRes)} tests, ${fmt(rRes)} results, ${fmt(aRes)} audit, ${fmt(nRes)} notifs, ${fmt(cfRes)} conflicts`);
     })();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  },[]);
+  },[user?.id]);
+
+  // Phase 3.2 — Realtime. Subscribe to the tables whose changes other
+  // sessions must see live: test (claim lock), users (pending-approval
+  // queue), conflict_queue (conflict queue). Any change fires a debounced
+  // full refetch of that table — the 400ms debounce coalesces the 30s
+  // claim-heartbeat bursts so a room full of editors doesn't refetch
+  // constantly. Deliberately NOT `result`: auto-refreshing result values
+  // would keep record_version fresh on every client and suppress the
+  // Phase 3.3 stale-write conflicts we intentionally capture. Realtime
+  // honours RLS, so conflict_queue events only reach admins / the filer;
+  // the Pending Reviews "Refresh" button stays as a manual fallback.
+  useEffect(()=>{
+    if(!isSupabaseConfigured||!user)return;
+    let tT:ReturnType<typeof setTimeout>|undefined,uT:ReturnType<typeof setTimeout>|undefined,cT:ReturnType<typeof setTimeout>|undefined;
+    const ch=supabase.channel("lims-realtime")
+      .on("postgres_changes",{event:"*",schema:"public",table:"test"},()=>{if(tT)clearTimeout(tT);tT=setTimeout(()=>{listTests().then(setTests).catch(e=>console.error("[lims] realtime test refetch failed:",e));},400);})
+      .on("postgres_changes",{event:"*",schema:"public",table:"users"},()=>{if(uT)clearTimeout(uT);uT=setTimeout(()=>{listUsers().then(setUsers).catch(e=>console.error("[lims] realtime users refetch failed:",e));},400);})
+      .on("postgres_changes",{event:"*",schema:"public",table:"conflict_queue"},()=>{if(cT)clearTimeout(cT);cT=setTimeout(()=>{listConflicts().then(setConflicts).catch(e=>console.error("[lims] realtime conflicts refetch failed:",e));},400);})
+      .subscribe();
+    return ()=>{if(tT)clearTimeout(tT);if(uT)clearTimeout(uT);if(cT)clearTimeout(cT);supabase.removeChannel(ch);};
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[user?.id]);
 
   // Supabase Auth subscription. On mount: pull the existing session (if a
   // refresh token cookie survived the last visit) and turn it into a
@@ -2118,6 +2148,14 @@ function TestPg({cocs,samples,tests,results,users,currentUser,onInput,onUpdate,o
               const staffLocked2=currentUser.role==="STAFF"&&(isReview||isFinal);
               const locked=isFinal||staffLocked2;
               const isVoided=test.status==="VOIDED";
+              // Phase 3.2 — live claim lock. Realtime keeps test.claimedBy
+              // fresh across sessions; show whose lock it is (unless it's
+              // ours or already past the TTL) and hide the entry button.
+              const claimDate=parseClaimTimestamp(test.claimedAt);
+              const claimedByOther=!!test.claimedBy&&test.claimedBy!==currentUser.id&&!!claimDate&&(Date.now()-claimDate.getTime()<CLAIM_TTL_SECONDS*1000);
+              const claimOwner=claimedByOther?users.find(u2=>u2.id===test.claimedBy):undefined;
+              const claimOwnerName=claimOwner?`${claimOwner.firstName} ${claimOwner.lastName}`:"another user";
+              const claimExpires=claimedByOther&&claimDate?new Date(claimDate.getTime()+CLAIM_TTL_SECONDS*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}):"";
               const showVoidedResults=showVoidedSet.has(test.id);
               const setShowVoidedResults=(show:boolean)=>setShowVoidedSet(p=>{const n=new Set(p);if(show)n.add(test.id);else n.delete(test.id);return n});
               return(
@@ -2131,8 +2169,9 @@ function TestPg({cocs,samples,tests,results,users,currentUser,onInput,onUpdate,o
                 <div className="flex items-center gap-1.5">
                   {isVoided&&<span className={`text-xs italic ${t.mut}`}>Voided{test.voidReason?`: ${test.voidReason}`:""}</span>}
                   {!isVoided&&locked&&<span className={`text-xs px-1.5 py-0.5 rounded ${isFinal?(dark?"bg-gray-800 text-gray-500":"bg-gray-100 text-gray-400"):(dark?"bg-amber-950/40 text-amber-400":"bg-amber-50 text-amber-600")}`}>{isFinal?"LOCKED":"REVIEW"}</span>}
-                  {!isVoided&&!locked&&test.status==="PENDING"&&<Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white lims-btn-press text-xs h-7" onClick={()=>openInput(test.id,test.testType)}>Input</Button>}
-                  {!isVoided&&!locked&&test.status==="COMPLETED"&&missingCount>0&&<Button size="sm" variant="outline" className="text-xs h-7" onClick={()=>openInput(test.id,test.testType)}>+ Add ({missingCount})</Button>}
+                  {!isVoided&&!locked&&claimedByOther&&<span className={`text-xs px-1.5 py-0.5 rounded ${dark?"bg-amber-950/40 text-amber-400":"bg-amber-50 text-amber-600"}`} title={claimExpires?`Lock expires ~${claimExpires}`:undefined}>🔒 In use · {claimOwnerName}{claimExpires?` · ${claimExpires}`:""}</span>}
+                  {!isVoided&&!locked&&!claimedByOther&&test.status==="PENDING"&&<Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white lims-btn-press text-xs h-7" onClick={()=>openInput(test.id,test.testType)}>Input</Button>}
+                  {!isVoided&&!locked&&!claimedByOther&&test.status==="COMPLETED"&&missingCount>0&&<Button size="sm" variant="outline" className="text-xs h-7" onClick={()=>openInput(test.id,test.testType)}>+ Add ({missingCount})</Button>}
                   {!isVoided&&!locked&&isAdmin&&isEmpty&&<Button size="sm" variant="outline" className="text-xs h-7 text-red-500 border-red-300 hover:bg-red-50" onClick={()=>del.requestDelete("Remove Test",`Remove ${test.testType} from this sample? This cannot be undone.`,()=>onDeleteTest(test.id))}>Remove</Button>}
                   {!isVoided&&!locked&&isAdmin&&!isEmpty&&<Button size="sm" variant="outline" className="text-xs h-7 text-amber-600 border-amber-300 hover:bg-amber-50" onClick={()=>{setVoidTid(test.id);setVoidReason("")}}>Void</Button>}
                 </div>
