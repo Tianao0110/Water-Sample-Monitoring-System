@@ -7,14 +7,6 @@ For shipped work, see `CHANGELOG.md`.
 
 ## In scope — to do
 
-### Phase 3.4 — Split `src/App.tsx`
-The single-file App is now ~3,000 lines holding every page, every
-event handler, and every dialog. Splitting into per-page files
-(`LoginPg`, `RecoveryPg`, `DashboardPg`, `CocPg`, `TestPg`, `ReportPg`,
-`MethodsPg`, `UserPg`, `AuditPg`) makes each file editable without
-scrolling, recovers IDE responsiveness, and unlocks per-page
-`React.memo`'d containers for the next phase.
-
 ### Phase 3.5 — Loading + render optimisation pass
 Audit every page after the 3.4 split for:
 
@@ -252,7 +244,7 @@ to "actually deployed to a real lab":
 | 0 → 3.1 | Shipped | `CHANGELOG.md` |
 | 2.3.g + 3.3 | Shipped (3.3 online path; offline-reconnect deferred) | `CHANGELOG.md` |
 | 3.2 | Shipped | `CHANGELOG.md` |
-| 3.4 | Planned | this file |
+| 3.4 | Shipped | `CHANGELOG.md` |
 | 3.5 | Planned | this file |
 | 4.0 | Designed only | this file |
 | 5.0 | Designed only | this file |

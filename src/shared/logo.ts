@@ -1,0 +1,4 @@
+// institution logo as a base64 data URI. Split out of App.tsx in Phase 3.4 so the
+// main file stays small enough for editors/tools to open; this is the one giant line.
+export const APP_LOGO="data:image/svg+xml;charset=utf-8,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22 role=%22img%22 aria-label=%22LIMS%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2214%22 fill=%22%230D9B5C%22/%3E%3Cpath d=%22M25 13h14%22 fill=%22none%22 stroke=%22%23fff%22 stroke-width=%223.6%22 stroke-linecap=%22round%22/%3E%3Cpath d=%22M28 14v12.5L16.6 45.4A4.4 4.4 0 0 0 20.4 52h23.2a4.4 4.4 0 0 0 3.8-6.6L36 26.5V14%22 fill=%22none%22 stroke=%22%23fff%22 stroke-width=%223.6%22 stroke-linejoin=%22round%22/%3E%3Cpath d=%22M21.7 38.5h20.6l5.1 7.1a3.6 3.6 0 0 1-2.9 5.7H19.5a3.6 3.6 0 0 1-2.9-5.7z%22 fill=%22%23fff%22/%3E%3Ccircle cx=%2229.6%22 cy=%2233.6%22 r=%221.8%22 fill=%22%23fff%22/%3E%3Ccircle cx=%2232.6%22 cy=%2229.4%22 r=%221.2%22 fill=%22%23fff%22/%3E%3C/svg%3E
+";

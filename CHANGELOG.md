@@ -3,11 +3,29 @@
 Phase-by-phase summary of what each delivery added. Chronological order
 within v3.x; newer phases appear at the top.
 
-For what's **planned** (Phase 3.4 App.tsx split, Phase 3.5 render pass)
-and **designed but out of scope** (Phase 4.0 Archive, Phase 5.0
-Production hardening), see `ROADMAP.md`.
+For what's **planned** (Phase 3.5 render pass) and **designed but out of
+scope** (Phase 4.0 Archive, Phase 5.0 Production hardening), see
+`ROADMAP.md`.
 
 ---
+
+## Phase 3.4 — Split `src/App.tsx`
+
+The single-file App (~3,235 lines — including a ~150 KB base64 logo on
+one line that made the file too large for editors and tools to open) is
+split into modular files. Pure refactor: code moved verbatim, no
+behavior change; `tsc -b && vite build` green.
+
+- `src/shared/` — foundation: `types.ts`, `theme.ts` (cx), `ui.tsx`
+  (context + icons + confirm dialog), `helpers.tsx` (checkR/getGL/gid/
+  now/relTime/NICON/exportCSV/renderReportRows + localStorage), `seed.ts`,
+  and `logo.ts` (the base64 logo, pulled out first so App.tsx became
+  readable again).
+- `src/pages/` — one file per page: Login, Recovery, Audit, Dashboard,
+  NotifPanel, SendNotifDialog, User, Review, Methods, Report, Coc, TestPg.
+- `src/App.tsx` is now ~735 lines: just the orchestrator (state, effects,
+  handlers, tab render). Dead imports pruned.
+- Unlocks per-page `React.memo` / lazy-loading for Phase 3.5.
 
 ## Phase 3.2 — Realtime broadcast
 
