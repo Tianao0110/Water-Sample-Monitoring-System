@@ -3,12 +3,53 @@
 Phase-by-phase summary of what each delivery added. Chronological order
 within v3.x; newer phases appear at the top.
 
-For what's **planned** (Phase 3.2 Realtime, Phase 3.3 + 2.3.g review
-queue, Phase 3.4 App.tsx split, Phase 3.5 render pass) and **designed
-but out of scope** (Phase 4.0 Archive, Phase 5.0 Production hardening),
-see `ROADMAP.md`.
+For what's **planned** (Phase 3.2 Realtime, Phase 3.4 App.tsx split,
+Phase 3.5 render pass) and **designed but out of scope** (Phase 4.0
+Archive, Phase 5.0 Production hardening), see `ROADMAP.md`.
 
 ---
+
+## Phase 3.3 — Conflict resolution queue
+
+DATA_INTEGRITY.md's Layer 3 (human resolution) for the *online* path.
+When two sessions amend the same result, the second amend fails the
+Phase 3.1 `record_version` check; instead of just losing with a
+"refresh and try again" toast, the attempted edit is now captured for an
+admin to resolve.
+
+- New `conflict_queue` table (`db/08_conflict_queue.sql`, additive)
+  storing the attempted value + base version and a snapshot of the
+  server value that won. RLS: select ADMIN+ or own, insert any
+  authenticated, update ADMIN+.
+- The amend handler catches `StaleWriteError`, snapshots the current row
+  via `getResultById`, files the conflict, and refreshes the stale local
+  row so the losing user immediately sees what beat them.
+- "Data conflicts" section on the Pending Reviews tab (ADMIN+): resolve
+  via Keep Submitted / Keep Current / New Value. The choice is written as
+  a normal amendment (both values stay in the audit trail) and notifies
+  the original submitter. Badge on the tab counts open conflicts.
+- Scope: result amendments only; test status/amount stale-writes stay a
+  toast. The offline-reconnect conflict path (needs an offline write
+  queue) remains out of scope. New `src/api/conflicts.ts`.
+
+## Phase 2.3.g — Pending account approval
+
+Closes the README "open signup endpoint" limitation: the anon key ships
+in the browser bundle, so anyone could `signUp` and land a live STAFF
+account. New sign-ups now start PENDING and cannot log in until a
+SUPER_ADMIN approves them.
+
+- `users.is_active` (boolean) replaced by `account_status`
+  ('PENDING' | 'ACTIVE' | 'SUSPENDED'), default PENDING (fail closed).
+  `db/07_account_approval.sql` backfills from is_active then drops it,
+  and rewrites the signup trigger to land new rows PENDING.
+- Login gate allows only ACTIVE; PENDING / SUSPENDED are bounced with a
+  distinct message shown on the login screen.
+- New "Pending Reviews" tab (ADMIN+) with a count badge → `ReviewPg`.
+  Approve / Reject are SUPER_ADMIN-only (Reject behind the 4-digit
+  confirm). `inviteUser` now activates invited accounts immediately, so
+  admin invites never land in the queue.
+- localStorage cache version bumped (the persisted User shape changed).
 
 ## Phase 3.1 — Optimistic concurrency + FINAL COC immutability
 

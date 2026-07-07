@@ -104,7 +104,8 @@ CREATE POLICY users_update ON public.users
 --   name but not own role") stay in App.tsx — the DB allows the
 --   write, the UI hides the control.
 
--- No DELETE policy: UserPg deactivates (is_active=false) instead.
+-- No DELETE policy: UserPg deactivates (account_status='SUSPENDED',
+-- Phase 2.3.g; was is_active=false) instead.
 
 -- ============================================================
 -- analytical_method

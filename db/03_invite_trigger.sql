@@ -17,6 +17,12 @@
 --
 -- Idempotent: CREATE OR REPLACE on the function + DROP IF EXISTS + CREATE
 -- on the trigger. Safe to re-run.
+--
+-- Updated in Phase 2.3.g: new self-signups now land account_status =
+-- 'PENDING' (was is_active = TRUE) so they cannot sign in until a
+-- SUPER_ADMIN approves them — see db/07_account_approval.sql, which is
+-- the authoritative migration. This body is kept in sync so re-running
+-- this file alone can't reopen the open-signup hole.
 -- ============================================================
 
 CREATE OR REPLACE FUNCTION public.handle_new_auth_user()
@@ -29,8 +35,8 @@ DECLARE
   v_first TEXT := COALESCE(NEW.raw_user_meta_data->>'first_name', '');
   v_last  TEXT := COALESCE(NEW.raw_user_meta_data->>'last_name', '');
 BEGIN
-  INSERT INTO public.users (id, email, first_name, last_name, role, is_active)
-  VALUES (NEW.id::TEXT, NEW.email, v_first, v_last, 'STAFF', TRUE);
+  INSERT INTO public.users (id, email, first_name, last_name, role, account_status)
+  VALUES (NEW.id::TEXT, NEW.email, v_first, v_last, 'STAFF', 'PENDING');
   RETURN NEW;
 END;
 $$;

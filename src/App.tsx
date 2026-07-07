@@ -28,10 +28,11 @@ import {
   listSamples, insertSamples, updateSampleAmount,
   listTests, insertTests, updateTest, deleteTest,
   claimTest, refreshClaim, releaseClaim, forceReleaseClaim, parseClaimTimestamp, CLAIM_TTL_SECONDS, CLAIM_HEARTBEAT_MS,
-  listResults, insertResults, amendResult,
+  listResults, insertResults, amendResult, getResultById,
   listAuditLogs, insertAuditLog,
   listNotifications, insertNotification, markNotificationRead, markAllNotificationsRead,
-  isFriendlyError,
+  listConflicts, insertConflict, resolveConflict,
+  isFriendlyError, StaleWriteError,
 } from "@/api";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 
@@ -39,13 +40,14 @@ import { isSupabaseConfigured, supabase } from "@/lib/supabase";
    TYPES — aligned with db/01_schema.sql for future DB migration
    camelCase maps to snake_case: firstName → first_name, etc.
    ================================================================ */
-interface User{id:string;email:string;firstName:string;lastName:string;role:"SUPER_ADMIN"|"ADMIN"|"STAFF";createdAt:string;isActive?:boolean}
+interface User{id:string;email:string;firstName:string;lastName:string;role:"SUPER_ADMIN"|"ADMIN"|"STAFF";createdAt:string;accountStatus?:"PENDING"|"ACTIVE"|"SUSPENDED"}
 interface COC{id:string;cocNumber:string;projectName:string;reportToName:string;reportToEmail:string;cocDate:string;specialInstructions:string;createdBy:string;createdAt:string;cocStatus:"IN_PROGRESS"|"UNDER_REVIEW"|"FINAL"}
 interface Sample{id:string;cocId:string;sampleId:string;samplingPoint:string;matrix:string;sampledTime:string;initialAmount?:number;amountUnit?:string}
 interface TestR{id:string;sampleId:string;testType:string;status:"PENDING"|"COMPLETED"|"VOIDED";methodId?:string;methodNameSnapshot?:string;methodVersionSnapshot?:number;createdAt?:string;voidedBy?:string;voidedAt?:string;voidReason?:string;amountUsed?:number;claimedBy?:string;claimedAt?:string;recordVersion?:number}
 interface Result{id:string;testId:string;paramName:string;value:string;unit:string;originalValue?:string;amendedAt?:string;amendedBy?:string;amendmentReason?:string;guidelineValueSnapshot?:number;guidelineOpSnapshot?:string;createdAt?:string;recordVersion?:number}
 interface AuditLog{id:string;userId:string;action:string;tableName:string;recordId:string;oldValue:string;newValue:string;createdAt:string}
 interface Notification{id:string;type:"framework"|"announcement"|"exceedance"|"completed"|"role";title:string;message:string;recipientId:string|null;senderId:string;isRead:boolean;createdAt:string;linkTo?:string}
+interface Conflict{id:string;tableName:string;recordId:string;paramName?:string;attemptedValue:string;attemptedReason?:string;baseVersion:number;attemptedBy:string;attemptedAt:string;serverValue:string;serverVersion:number;serverAmendedBy?:string;status:"OPEN"|"RESOLVED";resolution?:"KEEP_MINE"|"KEEP_SERVER"|"NEW_VALUE";resolvedValue?:string;resolvedBy?:string;resolvedReason?:string;resolvedAt?:string;createdAt?:string}
 interface AnalyticalMethod{id:string;name:string;description:string;version:number;isArchived:boolean;createdBy:string;createdAt:string;updatedAt:string}
 type Param={name:string;unit:string;guideline?:number;guidelineOp?:string;sortOrder:number};
 interface MethodParam{id:string;methodId:string;methodVersion:number;name:string;unit:string;guidelineValue?:number;guidelineOp?:string;sortOrder:number}
@@ -294,9 +296,9 @@ function ConfirmDeleteDialog({state,close,setInput,confirm,dark}:{state:{open:bo
 // of blanks. These stubs grant no login access — real authentication
 // always goes through Supabase Auth, which only knows about admin@lims.com.
 const SU:User[]=[
-  {id:"u1",email:"admin@lims.com",firstName:"Sarah",lastName:"Chen",role:"SUPER_ADMIN",createdAt:"2026-03-01 00:00"},
-  {id:"u2",email:"lab@lims.com",firstName:"James",lastName:"Wilson",role:"STAFF",createdAt:"2026-03-01 00:00"},
-  {id:"u3",email:"manager@lims.com",firstName:"Maria",lastName:"Garcia",role:"ADMIN",createdAt:"2026-03-01 00:00"},
+  {id:"u1",email:"admin@lims.com",firstName:"Sarah",lastName:"Chen",role:"SUPER_ADMIN",createdAt:"2026-03-01 00:00",accountStatus:"ACTIVE"},
+  {id:"u2",email:"lab@lims.com",firstName:"James",lastName:"Wilson",role:"STAFF",createdAt:"2026-03-01 00:00",accountStatus:"ACTIVE"},
+  {id:"u3",email:"manager@lims.com",firstName:"Maria",lastName:"Garcia",role:"ADMIN",createdAt:"2026-03-01 00:00",accountStatus:"ACTIVE"},
 ];
 const SC:COC[]=[{id:"c1",cocNumber:"COC-2026-001",projectName:"Calgary Water Quality",reportToName:"City of Calgary",reportToEmail:"water@calgary.ca",cocDate:"2026-03-10",specialInstructions:"Rush - priority",createdBy:"u1",createdAt:"2026-03-10 09:00",cocStatus:"IN_PROGRESS"},{id:"c2",cocNumber:"COC-2026-002",projectName:"Bow River Study",reportToName:"Alberta Environment",reportToEmail:"env@alberta.ca",cocDate:"2026-03-11",specialInstructions:"",createdBy:"u3",createdAt:"2026-03-11 14:30",cocStatus:"IN_PROGRESS"},{id:"c3",cocNumber:"COC-2026-003",projectName:"Fish Creek Park Monitoring",reportToName:"Parks Canada",reportToEmail:"parks@canada.ca",cocDate:"2026-03-13",specialInstructions:"Monthly routine",createdBy:"u1",createdAt:"2026-03-13 08:00",cocStatus:"IN_PROGRESS"}];
 const SS:Sample[]=[{id:"s1",cocId:"c1",sampleId:"CWQ-001",samplingPoint:"Glenmore Reservoir Inlet",matrix:"Water",sampledTime:"2026-03-09 08:00",initialAmount:500,amountUnit:"mL"},{id:"s2",cocId:"c1",sampleId:"CWQ-002",samplingPoint:"Bearspaw Dam",matrix:"Water",sampledTime:"2026-03-09 10:30",initialAmount:500,amountUnit:"mL"},{id:"s3",cocId:"c2",sampleId:"BRS-001",samplingPoint:"Bow River km 45",matrix:"Water",sampledTime:"2026-03-10 07:00",initialAmount:1000,amountUnit:"mL"},{id:"s4",cocId:"c3",sampleId:"FCP-001",samplingPoint:"Fish Creek Bridge",matrix:"Water",sampledTime:"2026-03-12 09:00",initialAmount:500,amountUnit:"mL"}];
@@ -387,7 +389,11 @@ function renderReportRows(tr:Result[], sid:string, t:any, users:User[]): ReactNo
    Only lost if user manually clears browser data.
    ================================================================ */
 const LS_KEY="lims_v3_data";
-const LS_VERSION=1;
+// Bumped to 2 in Phase 2.3.g: the persisted User shape changed
+// (is_active boolean → accountStatus). Old v1 caches are discarded on
+// load so a stale isActive-shaped user can't briefly mis-render before
+// Supabase rehydrates. No data loss — Supabase is the source of truth.
+const LS_VERSION=2;
 interface PersistedData{v:number;users:User[];cocs:COC[];samples:Sample[];tests:TestR[];results:Result[];audit:AuditLog[];notifs:Notification[];methods:AnalyticalMethod[];methodParams:MethodParam[];dark:boolean}
 function loadLS():PersistedData|null{try{const s=localStorage.getItem(LS_KEY);if(!s)return null;const d=JSON.parse(s);if(d.v!==LS_VERSION)return null;return d}catch{return null}}
 function saveLS(d:Omit<PersistedData,"v">){try{localStorage.setItem(LS_KEY,JSON.stringify({v:LS_VERSION,...d}))}catch(e){console.error("localStorage save failed:",e);try{document.title="⚠ SAVE FAILED — "+document.title.replace(/^⚠ SAVE FAILED — /,"")}catch{}}}
@@ -412,11 +418,20 @@ export default function App(){
   // without this gate the user would land on the main app and never see
   // the form.
   const[recoveryMode,setRecoveryMode]=useState(false);
+  // Phase 2.3.g — a message shown on LoginPg when resolveProfile bounces a
+  // sign-in (PENDING awaiting approval / SUSPENDED). signInWithPassword
+  // itself succeeds, so without this the user would just be silently
+  // returned to the login form with no idea why.
+  const[authNotice,setAuthNotice]=useState("");
   const[users,setUsers]=useState(saved?.users??SU);const[cocs,setCocs]=useState(saved?.cocs??SC);const[samples,setSamples]=useState(saved?.samples??SS);
   const[tests,setTests]=useState(saved?.tests??STT);const[results,setResults]=useState(saved?.results??SRR);const[audit,setAudit]=useState(saved?.audit??SAU);
   const[notifs,setNotifs]=useState(saved?.notifs??SN);
   const[methods,setMethods]=useState(saved?.methods??SEED_METHODS);
   const[methodParams,setMethodParams]=useState(saved?.methodParams??SEED_METHOD_PARAMS);
+  // Phase 3.3 — conflict queue. Supabase-only (not in the localStorage
+  // cache): it's a low-volume admin workflow surface, always rehydrated
+  // from the cloud on mount, so it starts empty offline.
+  const[conflicts,setConflicts]=useState<Conflict[]>([]);
   // Auto-save to localStorage — debounced 300ms
   useEffect(()=>{
     const timer=setTimeout(()=>saveLS({users,cocs,samples,tests,results,audit,notifs,methods,methodParams,dark}),300);
@@ -444,10 +459,10 @@ export default function App(){
   useEffect(()=>{
     if(!isSupabaseConfigured){console.warn("[lims] Supabase not configured — running in localStorage-only mode");return;}
     (async()=>{
-      const[uRes,mRes,mpRes,cRes,sRes,tRes,rRes,aRes,nRes]=await Promise.allSettled([
+      const[uRes,mRes,mpRes,cRes,sRes,tRes,rRes,aRes,nRes,cfRes]=await Promise.allSettled([
         listUsers(),listMethods(),listMethodParams(),
         listCocs(),listSamples(),listTests(),listResults(),
-        listAuditLogs(),listNotifications(),
+        listAuditLogs(),listNotifications(),listConflicts(),
       ]);
       if(uRes.status==="fulfilled"&&uRes.value.length)setUsers(uRes.value);
       if(mRes.status==="fulfilled"&&mRes.value.length)setMethods(mRes.value);
@@ -458,10 +473,11 @@ export default function App(){
       if(rRes.status==="fulfilled")setResults(rRes.value);
       if(aRes.status==="fulfilled")setAudit(aRes.value);
       if(nRes.status==="fulfilled")setNotifs(nRes.value);
-      const failed=[uRes,mRes,mpRes,cRes,sRes,tRes,rRes,aRes,nRes].filter(r=>r.status==="rejected") as PromiseRejectedResult[];
+      if(cfRes.status==="fulfilled")setConflicts(cfRes.value);
+      const failed=[uRes,mRes,mpRes,cRes,sRes,tRes,rRes,aRes,nRes,cfRes].filter(r=>r.status==="rejected") as PromiseRejectedResult[];
       if(failed.length)console.error("[lims] partial Supabase hydration — some queries failed:",failed.map(f=>f.reason));
       const fmt=(r:PromiseSettledResult<unknown[]>)=>r.status==="fulfilled"?String(r.value.length):"ERR";
-      console.info(`[lims] hydrated from Supabase: ${fmt(uRes)} users, ${fmt(mRes)} methods, ${fmt(mpRes)} params, ${fmt(cRes)} cocs, ${fmt(sRes)} samples, ${fmt(tRes)} tests, ${fmt(rRes)} results, ${fmt(aRes)} audit, ${fmt(nRes)} notifs`);
+      console.info(`[lims] hydrated from Supabase: ${fmt(uRes)} users, ${fmt(mRes)} methods, ${fmt(mpRes)} params, ${fmt(cRes)} cocs, ${fmt(sRes)} samples, ${fmt(tRes)} tests, ${fmt(rRes)} results, ${fmt(aRes)} audit, ${fmt(nRes)} notifs, ${fmt(cfRes)} conflicts`);
     })();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
@@ -495,8 +511,16 @@ export default function App(){
           setUser(null);
           return;
         }
-        if(profile.isActive===false){
-          console.warn("[lims] account",email,"is deactivated — signing out");
+        // Phase 2.3.g — only ACTIVE accounts may sign in. PENDING (a
+        // self-signup awaiting SUPER_ADMIN approval) and SUSPENDED
+        // (deactivated by an admin) are both bounced with a clear notice
+        // that survives the signOut and renders on LoginPg.
+        if(profile.accountStatus!=="ACTIVE"){
+          const reason=profile.accountStatus==="PENDING"
+            ?"Your account is awaiting administrator approval. You'll be able to sign in once it's approved."
+            :"Your account has been deactivated. Please contact an administrator.";
+          console.warn("[lims] account",email,"not active (",profile.accountStatus,") — signing out");
+          setAuthNotice(reason);
           await supabase.auth.signOut().catch(()=>{});
           if(cancelled)return;
           setUser(null);
@@ -624,12 +648,15 @@ export default function App(){
 
   if(authLoading)return<Tc.Provider value={ctxVal}><div className={`min-h-screen flex items-center justify-center ${cx(dark).pg}`}><div className={`text-sm ${cx(dark).sub}`}>Loading…</div></div></Tc.Provider>;
   if(recoveryMode)return<Tc.Provider value={ctxVal}><RecoveryPg onDone={()=>{setRecoveryMode(false);notify("Password updated — you're signed in.");}}/></Tc.Provider>;
-  if(!user)return<Tc.Provider value={ctxVal}><LoginPg/></Tc.Provider>;
+  if(!user)return<Tc.Provider value={ctxVal}><LoginPg notice={authNotice} onClearNotice={()=>setAuthNotice("")}/></Tc.Provider>;
 
   // Notifications visible to current user
   const myNotifs=notifs.filter(n=>n.recipientId===null||n.recipientId===user.id);
   const bellNotifs=myNotifs.slice(0,3);
   const unreadCount=myNotifs.filter(n=>!n.isRead).length;
+  // Count of open items in the Pending Reviews tab (ADMIN+): accounts
+  // awaiting approval (Phase 2.3.g) + open data conflicts (Phase 3.3).
+  const pendingCount=user.role!=="STAFF"?(users.filter(u=>u.accountStatus==="PENDING").length+conflicts.filter(c=>c.status==="OPEN").length):0;
   // Mark-read is optimistic: flip local state immediately, push to
   // cloud in the background. Worst case on failure: the unread dot
   // reappears after next hydration, which is harmless.
@@ -673,6 +700,7 @@ export default function App(){
         <TabsTrigger value="report" className={`text-xs ${t.ta}`}>Reports</TabsTrigger>
         {user.role!=="STAFF"&&<TabsTrigger value="methods" className={`text-xs ${t.ta}`}>Methods</TabsTrigger>}
         {user.role!=="STAFF"&&<TabsTrigger value="user" className={`text-xs ${t.ta}`}>Users</TabsTrigger>}
+        {user.role!=="STAFF"&&<TabsTrigger value="review" className={`text-xs ${t.ta}`}>Pending Reviews{pendingCount>0&&<span className="ml-1.5 inline-flex items-center justify-center rounded-full bg-amber-500 text-white text-[10px] font-semibold leading-none min-w-4 px-1 py-0.5">{pendingCount}</span>}</TabsTrigger>}
         <TabsTrigger value="audit" className={`text-xs ${t.ta}`}>Audit</TabsTrigger>
       </TabsList>
 
@@ -734,9 +762,40 @@ export default function App(){
           const originalValue=existing?.originalValue||existing?.value||ov;
           const amendedAt=now();
           const expectedVersion=existing?.recordVersion??1;
-          if(!(await tryWrite(()=>amendResult(rid,{value:nv,originalValue,amendedBy:uid,amendedAt,amendmentReason:reason},expectedVersion),"amend result")))return;
-          setResults(p=>p.map(r=>r.id===rid?{...r,value:nv,originalValue:r.originalValue||r.value,amendedAt,amendedBy:uid,amendmentReason:reason,recordVersion:(r.recordVersion??1)+1}:r));
-          log("UPDATE","result",rid,pn+" = "+ov,pn+" = "+nv+" | Reason: "+reason);notify(pn+": "+ov+" -> "+nv);
+          const applyLocal=()=>{
+            setResults(p=>p.map(r=>r.id===rid?{...r,value:nv,originalValue:r.originalValue||r.value,amendedAt,amendedBy:uid,amendmentReason:reason,recordVersion:(r.recordVersion??1)+1}:r));
+            log("UPDATE","result",rid,pn+" = "+ov,pn+" = "+nv+" | Reason: "+reason);notify(pn+": "+ov+" -> "+nv);
+          };
+          if(!isSupabaseConfigured){applyLocal();return;}
+          try{
+            await amendResult(rid,{value:nv,originalValue,amendedBy:uid,amendedAt,amendmentReason:reason},expectedVersion);
+          }catch(err){
+            if(err instanceof StaleWriteError){
+              // Phase 3.3 — another session amended this result first. Don't
+              // drop the edit: snapshot the current server value and file a
+              // conflict for an admin to resolve (Keep Mine / Keep Server /
+              // New Value). Also refresh the stale local row to the server
+              // value so this user immediately sees what beat them.
+              try{
+                const server=await getResultById(rid);
+                if(!server){notify("This result was changed and can no longer be found — refresh.","err");return;}
+                const cf:Conflict={id:gid(),tableName:"result",recordId:rid,paramName:pn,attemptedValue:nv,attemptedReason:reason,baseVersion:expectedVersion,attemptedBy:uid,attemptedAt:amendedAt,serverValue:server.value,serverVersion:server.recordVersion??1,serverAmendedBy:server.amendedBy,status:"OPEN",createdAt:now()};
+                await insertConflict(cf);
+                setConflicts(p=>[cf,...p]);
+                setResults(p=>p.map(r=>r.id===rid?server:r));
+                log("INSERT","conflict",cf.id,"",`${pn}: mine="${nv}" vs current="${server.value}"`);
+                notify("Someone changed this value first — your edit was sent to an admin for review.","err");
+              }catch(err2){
+                console.error("[lims] filing conflict failed:",err2);
+                notify("Amend conflict — refresh and try again.","err");
+              }
+              return;
+            }
+            console.error("[lims] amend result failed:",err);
+            notify(isFriendlyError(err)?err.message:"Cloud save failed — amend result","err");
+            return;
+          }
+          applyLocal();
         }}
         onDeleteTest={async(tid)=>{
           const test2=tests.find(x=>x.id===tid);
@@ -849,8 +908,8 @@ export default function App(){
         }}
         onDeactivate={async(uid)=>{
           const old=users.find(u=>u.id===uid);
-          if(isSupabaseConfigured){try{await updateUser(uid,{isActive:false});}catch(err){console.error("[lims] updateUser(deactivate) failed:",err);notify("Cloud save failed — user not deactivated","err");return;}}
-          setUsers(p=>p.map(u=>u.id===uid?{...u,isActive:false}:u));log("UPDATE","user",uid,"active","deactivated");notify(`${old?.firstName} ${old?.lastName} deactivated`);
+          if(isSupabaseConfigured){try{await updateUser(uid,{accountStatus:"SUSPENDED"});}catch(err){console.error("[lims] updateUser(deactivate) failed:",err);notify("Cloud save failed — user not deactivated","err");return;}}
+          setUsers(p=>p.map(u=>u.id===uid?{...u,accountStatus:"SUSPENDED" as const}:u));log("UPDATE","user",uid,old?.accountStatus||"ACTIVE","SUSPENDED");notify(`${old?.firstName} ${old?.lastName} deactivated`);
         }}
         onSendPasswordReset={async(email)=>{
           // Phase 2.3.f — admin-triggered reset for any user. Supabase
@@ -885,10 +944,64 @@ export default function App(){
           return true;
         }}
         onResetSystem={()=>{
-          const me2={...user,isActive:true};
+          const me2={...user,accountStatus:"ACTIVE" as const};
           setUsers([me2]);setCocs([]);setSamples([]);setTests([]);setResults([]);setAudit([]);setNotifs([]);setMethods(SEED_METHODS);setMethodParams(SEED_METHOD_PARAMS);
           log("DELETE","system",gid(),"","Full system reset by "+user.firstName+" "+user.lastName);
           notify("System reset complete");
+        }}
+      /></TabsContent>}
+
+      {user.role!=="STAFF"&&<TabsContent className="lims-fadein" value="review"><ReviewPg users={users} me={user} conflicts={conflicts}
+        onApprove={async(uid)=>{
+          const u=users.find(x=>x.id===uid);
+          if(!(await tryWrite(()=>updateUser(uid,{accountStatus:"ACTIVE"}),"approve account")))return;
+          setUsers(p=>p.map(x=>x.id===uid?{...x,accountStatus:"ACTIVE" as const}:x));
+          log("UPDATE","user",uid,"PENDING","ACTIVE (approved)");
+          addNotif("role","Account approved","Your account has been approved — you can now sign in.",uid);
+          notify(`${u?.firstName} ${u?.lastName} approved`);
+        }}
+        onReject={async(uid)=>{
+          const u=users.find(x=>x.id===uid);
+          if(!(await tryWrite(()=>updateUser(uid,{accountStatus:"SUSPENDED"}),"reject account")))return;
+          setUsers(p=>p.map(x=>x.id===uid?{...x,accountStatus:"SUSPENDED" as const}:x));
+          log("UPDATE","user",uid,"PENDING","SUSPENDED (rejected)");
+          notify(`${u?.firstName} ${u?.lastName} rejected`);
+        }}
+        onRefresh={async()=>{
+          if(!isSupabaseConfigured){notify("Supabase not configured","err");return;}
+          try{const[fu,fc]=await Promise.all([listUsers(),listConflicts()]);setUsers(fu);setConflicts(fc);notify("Refreshed");}
+          catch(err){console.error("[lims] refresh reviews failed:",err);notify("Refresh failed","err");}
+        }}
+        onResolveConflict={async(conflictId,resolution,newValue,resolveReason)=>{
+          const cf=conflicts.find(c=>c.id===conflictId);
+          if(!cf)return;
+          const resolvedAt=now();
+          const reason=(resolveReason&&resolveReason.trim())||`Conflict resolved: ${resolution==="KEEP_MINE"?"kept the submitted value":resolution==="KEEP_SERVER"?"kept the existing value":"entered a new value"}`;
+          // KEEP_SERVER — no data change; just close the conflict.
+          if(resolution==="KEEP_SERVER"){
+            if(!(await tryWrite(()=>resolveConflict(conflictId,{resolution,resolvedBy:user.id,resolvedReason:reason,resolvedAt}),"resolve conflict")))return;
+            setConflicts(p=>p.map(c=>c.id===conflictId?{...c,status:"RESOLVED" as const,resolution,resolvedBy:user.id,resolvedReason:reason,resolvedAt}:c));
+            log("UPDATE","conflict",conflictId,"OPEN","RESOLVED (kept existing)");
+            addNotif("framework","Conflict reviewed",`Your change to ${cf.paramName||"a result"} was reviewed — the existing value was kept.`,cf.attemptedBy);
+            notify("Kept existing value");return;
+          }
+          // KEEP_MINE / NEW_VALUE — apply the chosen value as a fresh
+          // amendment on the CURRENT version (which may have moved again).
+          const value=resolution==="KEEP_MINE"?cf.attemptedValue:(newValue??"").trim();
+          if(!value){notify("Enter a value first","err");return;}
+          const cur=results.find(r=>r.id===cf.recordId);
+          const expectedVersion=cur?.recordVersion??cf.serverVersion;
+          const originalValue=cur?.originalValue||cur?.value||cf.serverValue;
+          const amendedAt=now();
+          if(!(await tryWrite(async()=>{
+            await amendResult(cf.recordId,{value,originalValue,amendedBy:user.id,amendedAt,amendmentReason:reason},expectedVersion);
+            await resolveConflict(conflictId,{resolution,resolvedValue:value,resolvedBy:user.id,resolvedReason:reason,resolvedAt});
+          },"resolve conflict")))return;
+          setResults(p=>p.map(r=>r.id===cf.recordId?{...r,value,originalValue:r.originalValue||r.value,amendedAt,amendedBy:user.id,amendmentReason:reason,recordVersion:(r.recordVersion??1)+1}:r));
+          setConflicts(p=>p.map(c=>c.id===conflictId?{...c,status:"RESOLVED" as const,resolution,resolvedValue:value,resolvedBy:user.id,resolvedReason:reason,resolvedAt}:c));
+          log("UPDATE","result",cf.recordId,`${cf.paramName||"result"} (conflict)`,`${cf.paramName||"result"} = ${value} | ${reason}`);
+          addNotif("framework","Conflict resolved",`Your change to ${cf.paramName||"a result"} was reviewed. Final value: ${value}.`,cf.attemptedBy);
+          notify("Conflict resolved");
         }}
       /></TabsContent>}
 
@@ -942,7 +1055,7 @@ export default function App(){
 /* ================================================================
    LOGIN
    ================================================================ */
-function LoginPg(){
+function LoginPg({notice,onClearNotice}:{notice?:string;onClearNotice?:()=>void}){
   const{dark,toggle}=useCtx();const t=cx(dark);const[e,sE]=useState("");const[p,sP]=useState("");const[err,sErr]=useState("");const[busy,sBusy]=useState(false);
   // Phase 2.3.f forgot-password is LoginPg-local: no other component
   // cares about the input email or the in-flight state, and the actual
@@ -962,7 +1075,7 @@ function LoginPg(){
     // empty-input guard rather than landing on Supabase as an empty string.
     const email=e.trim();
     if(!email||!p){sErr("Email and password required");return;}
-    sBusy(true);sErr("");
+    sBusy(true);sErr("");onClearNotice?.();
     const{error}=await supabase.auth.signInWithPassword({email,password:p});
     sBusy(false);
     if(error)sErr(error.message);
@@ -991,6 +1104,7 @@ function LoginPg(){
     <div className={`min-h-screen flex items-center justify-center p-4 ${t.pg}`}><Card className={`w-full max-w-sm ${t.lc}`}><CardHeader className="text-center pb-2"><div className="flex justify-end -mt-2 -mr-2"><button onClick={toggle} className={`p-2 rounded-lg ${dark?"hover:bg-[#1e2836] text-gray-400":"hover:bg-gray-100 text-gray-500"}`}>{dark?<SunI/>:<MnI/>}</button></div><img src={APP_LOGO} alt="LIMS" className="h-20 w-auto mx-auto mb-3"/><CardDescription className={`text-xs ${t.sub}`}>Laboratory Information Management System</CardDescription></CardHeader>
     <CardContent className="space-y-4 pt-2">
       {err&&<Alert className={dark?"border-red-800 bg-red-950":"border-red-200 bg-red-50"}><AlertDescription className={`text-xs ${dark?"text-red-300":"text-red-600"}`}>{err}</AlertDescription></Alert>}
+      {!err&&notice&&<Alert className={dark?"border-amber-800 bg-amber-950/40":"border-amber-200 bg-amber-50"}><AlertDescription className={`text-xs ${dark?"text-amber-300":"text-amber-700"}`}>{notice}</AlertDescription></Alert>}
       <div className="space-y-1.5"><Label className={`text-xs ${t.sub}`}>Email</Label><Input className={`text-sm h-9 ${t.inp}`} placeholder="admin@lims.com" value={e} onChange={x=>{sE(x.target.value);sErr("")}} disabled={busy}/></div>
       <div className="space-y-1.5"><Label className={`text-xs ${t.sub}`}>Password</Label><Input className={`text-sm h-9 ${t.inp}`} type="password" placeholder="admin123" value={p} onChange={x=>{sP(x.target.value);sErr("")}} onKeyDown={x=>x.key==="Enter"&&!busy&&go()} disabled={busy}/></div>
       <Button className="w-full bg-teal-600 hover:bg-teal-700 text-white lims-btn-press h-10" onClick={go} disabled={busy}>{busy?"Signing in…":"Sign In"}</Button>
@@ -2550,8 +2664,10 @@ function UserPg({users,me,onRole,onEditUser,onDeactivate,onInvite,onSendPassword
   const[editU,setEditU]=useState<User|null>(null);
   const[ef,setEf]=useState({fn:"",ln:"",e:""});
   const del=useConfirmDelete();
-  const activeUsers=users.filter(u=>(u.isActive!==false)&&(me.role==="SUPER_ADMIN"||u.role!=="SUPER_ADMIN"));
-  const deactivatedUsers=users.filter(u=>u.isActive===false);
+  // Phase 2.3.g — PENDING accounts live in the Pending Reviews tab, not
+  // here. UserPg shows ACTIVE (manageable) and SUSPENDED (read-only) only.
+  const activeUsers=users.filter(u=>(u.accountStatus!=="PENDING"&&u.accountStatus!=="SUSPENDED")&&(me.role==="SUPER_ADMIN"||u.role!=="SUPER_ADMIN"));
+  const deactivatedUsers=users.filter(u=>u.accountStatus==="SUSPENDED");
   const[showDeactivated,setShowDeactivated]=useState(false);
 
   // Phase 2.3.c2 — invite form state. `invDone` switches the dialog from
@@ -2682,6 +2798,92 @@ function UserPg({users,me,onRole,onEditUser,onDeactivate,onInvite,onSendPassword
       {showDeactivated&&<Card className={`${t.c} opacity-60`}><CardContent className="pt-4"><Table><TableHeader><TableRow className={`${t.tr} hover:bg-transparent`}><TableHead className={`text-sm ${t.th}`}>Name</TableHead><TableHead className={`text-sm ${t.th}`}>Email</TableHead><TableHead className={`text-sm ${t.th}`}>Role</TableHead><TableHead className={`text-sm ${t.th}`}>Status</TableHead></TableRow></TableHeader>
         <TableBody>{deactivatedUsers.map(u=><TableRow key={u.id} className={`${t.tr} opacity-60`}><TableCell className="text-sm line-through">{u.firstName} {u.lastName}</TableCell><TableCell className="text-sm font-mono line-through">{u.email}</TableCell><TableCell><Badge variant="outline" className="text-xs border-gray-400 text-gray-400">{u.role}</Badge></TableCell><TableCell><span className="text-xs text-red-400">Deactivated</span></TableCell></TableRow>)}</TableBody></Table></CardContent></Card>}
     </div>}
+
+    <ConfirmDeleteDialog state={del.state} close={del.close} setInput={del.setInput} confirm={del.confirm} dark={dark}/>
+  </div>);
+}
+
+/* ================================================================
+   PENDING REVIEWS — Phase 2.3.g (account approvals)
+   Shared "review queue" tab. Step 1: accounts awaiting approval.
+   Phase 3.3 adds a conflict-resolution section to the same page.
+   Tab is ADMIN+; approve/reject is SUPER_ADMIN-only.
+   ================================================================ */
+function ReviewPg({users,me,conflicts,onApprove,onReject,onRefresh,onResolveConflict}:{users:User[];me:User;conflicts:Conflict[];onApprove:(uid:string)=>void;onReject:(uid:string)=>void;onRefresh:()=>void;onResolveConflict:(id:string,resolution:"KEEP_MINE"|"KEEP_SERVER"|"NEW_VALUE",newValue?:string,reason?:string)=>void}){
+  const{dark}=useCtx();const t=cx(dark);
+  const del=useConfirmDelete();
+  const isSuper=me.role==="SUPER_ADMIN";
+  const pending=users.filter(u=>u.accountStatus==="PENDING");
+  const openConflicts=conflicts.filter(c=>c.status==="OPEN");
+  const uname=(id?:string)=>{const u=users.find(x=>x.id===id);return u?(`${u.firstName} ${u.lastName}`.trim()||u.email):"someone";};
+  // Inline "new value" editor: which conflict's editor is open + its value.
+  const[nvFor,setNvFor]=useState<string|null>(null);const[nvVal,setNvVal]=useState("");
+  return(<div className="space-y-6">
+    <div className="flex items-center justify-between flex-wrap gap-3">
+      <div><h2 className="text-xl font-semibold">Pending Reviews</h2><p className={`text-sm ${t.sub}`}>Approve new accounts before they can sign in</p></div>
+      <Button size="sm" variant="outline" className="text-xs h-8" onClick={onRefresh}>↻ Refresh</Button>
+    </div>
+
+    {!isSuper&&<div className={`text-xs p-2 rounded border ${t.wrn}`}>Only a SUPER_ADMIN can approve or reject accounts. You can review the list below.</div>}
+
+    <Card className={t.c}>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-base">Accounts awaiting approval{pending.length>0&&<span className={`ml-2 text-xs font-normal ${t.mut}`}>({pending.length})</span>}</CardTitle>
+        <CardDescription className="text-xs">Someone created an account and is waiting to be let in. Approve to allow sign-in, or reject to block it.</CardDescription>
+      </CardHeader>
+      <CardContent className="pt-2">
+        {pending.length===0
+          ?<div className={`text-sm ${t.mut} py-6 text-center`}>No accounts are waiting for approval.</div>
+          :<Table>
+            <TableHeader><TableRow className={`${t.tr} hover:bg-transparent`}><TableHead className={`text-sm ${t.th}`}>Name</TableHead><TableHead className={`text-sm ${t.th}`}>Email</TableHead><TableHead className={`text-sm ${t.th}`}>Signed up</TableHead>{isSuper&&<TableHead className={`text-sm ${t.th}`}>Action</TableHead>}</TableRow></TableHeader>
+            <TableBody>{pending.map(u=>{const nm=`${u.firstName} ${u.lastName}`.trim();return<TableRow key={u.id} className={t.tr}>
+              <TableCell className="text-sm">{nm||<span className={t.mut}>(no name)</span>}</TableCell>
+              <TableCell className="text-sm font-mono">{u.email}</TableCell>
+              <TableCell className={`text-sm ${t.mut}`}>{u.createdAt}</TableCell>
+              {isSuper&&<TableCell><div className="flex gap-1">
+                <button className={`text-xs px-2 py-1 rounded border transition ${dark?"border-emerald-900 hover:bg-emerald-950/40 text-emerald-400":"border-emerald-200 hover:bg-emerald-50 text-emerald-600"}`} onClick={()=>onApprove(u.id)}>Approve</button>
+                <button className={`text-xs px-2 py-1 rounded border transition ${dark?"border-red-900 hover:bg-red-950/40 text-red-400":"border-red-200 hover:bg-red-50 text-red-500"}`} onClick={()=>del.requestDelete("Reject account",`Reject ${nm||u.email}? They will be blocked from signing in.`,()=>onReject(u.id))}>Reject</button>
+              </div></TableCell>}
+            </TableRow>})}</TableBody>
+          </Table>}
+      </CardContent>
+    </Card>
+
+    <Card className={t.c}>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-base">Data conflicts{openConflicts.length>0&&<span className={`ml-2 text-xs font-normal ${t.mut}`}>({openConflicts.length})</span>}</CardTitle>
+        <CardDescription className="text-xs">Two people changed the same result and one edit lost the race. Pick which value to keep — the choice is saved as a normal amendment, so both values stay in the audit trail.</CardDescription>
+      </CardHeader>
+      <CardContent className="pt-2 space-y-3">
+        {openConflicts.length===0
+          ?<div className={`text-sm ${t.mut} py-6 text-center`}>No conflicts to resolve.</div>
+          :openConflicts.map(c=><div key={c.id} className={`rounded-lg border p-3 space-y-2 ${dark?"border-[#2a3346]":"border-gray-200"}`}>
+            <div className="text-sm font-medium">{c.paramName||"Result"} <span className={`text-xs font-normal ${t.mut}`}>· needs a decision</span></div>
+            <div className="grid sm:grid-cols-2 gap-2">
+              <div className={`p-2 rounded border ${dark?"border-amber-900 bg-amber-950/20":"border-amber-200 bg-amber-50"}`}>
+                <div className={`text-[11px] uppercase tracking-wide ${t.mut}`}>Submitted · {uname(c.attemptedBy)}</div>
+                <div className="text-sm font-mono break-all">{c.attemptedValue}</div>
+                {c.attemptedReason&&<div className={`text-[11px] italic ${t.mut}`}>"{c.attemptedReason}"</div>}
+              </div>
+              <div className={`p-2 rounded border ${dark?"border-[#2a3346] bg-[#0e1219]":"border-gray-200 bg-gray-50"}`}>
+                <div className={`text-[11px] uppercase tracking-wide ${t.mut}`}>Current in system{c.serverAmendedBy?` · ${uname(c.serverAmendedBy)}`:""}</div>
+                <div className="text-sm font-mono break-all">{c.serverValue}</div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              <button className={`text-xs px-2 py-1 rounded border transition ${dark?"border-amber-900 hover:bg-amber-950/40 text-amber-400":"border-amber-200 hover:bg-amber-50 text-amber-700"}`} onClick={()=>onResolveConflict(c.id,"KEEP_MINE")}>Keep submitted</button>
+              <button className={`text-xs px-2 py-1 rounded border transition ${dark?"border-[#2a3346] hover:bg-[#1e2836] text-gray-300":"border-gray-200 hover:bg-gray-50 text-gray-600"}`} onClick={()=>onResolveConflict(c.id,"KEEP_SERVER")}>Keep current</button>
+              {nvFor===c.id
+                ?<span className="flex items-center gap-1">
+                  <Input className={`text-xs h-7 w-28 ${t.inp}`} placeholder="new value" value={nvVal} onChange={e=>setNvVal(e.target.value)} autoFocus/>
+                  <button className={`text-xs px-2 py-1 rounded border transition ${dark?"border-teal-800 hover:bg-teal-950/40 text-teal-400":"border-teal-200 hover:bg-teal-50 text-teal-700"}`} onClick={()=>{onResolveConflict(c.id,"NEW_VALUE",nvVal);setNvFor(null);setNvVal("")}}>Apply</button>
+                  <button className={`text-xs px-2 py-1 rounded ${t.mut}`} onClick={()=>{setNvFor(null);setNvVal("")}}>Cancel</button>
+                </span>
+                :<button className={`text-xs px-2 py-1 rounded border transition ${dark?"border-[#2a3346] hover:bg-[#1e2836] text-blue-400":"border-gray-200 hover:bg-gray-50 text-blue-600"}`} onClick={()=>{setNvFor(c.id);setNvVal("")}}>New value…</button>}
+            </div>
+          </div>)}
+      </CardContent>
+    </Card>
 
     <ConfirmDeleteDialog state={del.state} close={del.close} setInput={del.setInput} confirm={del.confirm} dark={dark}/>
   </div>);

@@ -16,16 +16,6 @@ test card immediately. Today the status only refreshes when the user
 clicks Input — adding live awareness removes the "wait, who's editing
 this?" surprise.
 
-### Phase 3.3 + 2.3.g — Admin review queue (combined)
-Two queue-shaped problems share UI shape: **pending-account approval**
-(rogue self-signups need SUPER_ADMIN endorsement before they can log
-in — closes the open-signup-endpoint caveat from the README), and
-**conflict resolution** (offline writes that land after a remote
-update need a human decision: Keep A / Keep B / merge / new value).
-One "Pending Reviews" tab with row-level Approve / Reject and
-Keep-A / Keep-B controls covers both, sharing the same notification
-patterns and audit-log hooks.
-
 ### Phase 3.4 — Split `src/App.tsx`
 The single-file App is now ~3,000 lines holding every page, every
 event handler, and every dialog. Splitting into per-page files
@@ -269,8 +259,8 @@ to "actually deployed to a real lab":
 | Phase | Status | Where documented |
 |-------|--------|------------------|
 | 0 → 3.1 | Shipped | `CHANGELOG.md` |
+| 2.3.g + 3.3 | Shipped (3.3 online path; offline-reconnect deferred) | `CHANGELOG.md` |
 | 3.2 | Planned | this file |
-| 3.3 + 2.3.g | Planned | this file |
 | 3.4 | Planned | this file |
 | 3.5 | Planned | this file |
 | 4.0 | Designed only | this file |

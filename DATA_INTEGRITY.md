@@ -181,7 +181,7 @@ CREATE INDEX idx_session_device ON user_session(device_id);
 > **Status by layer:**
 > - **Layer 1 (UUID Primary Keys)** — Implemented (Phase 2.1). All rows mint UUID ids client-side; no PK collisions across sessions.
 > - **Layer 2 (Record Versioning)** — Implemented (Phase 3.1). `record_version` on `test` + `result` with auto-bump triggers; updates send `WHERE record_version = expected`; mismatch → `StaleWriteError`.
-> - **Layer 3 (Human Resolution UI)** — Designed only, see `ROADMAP.md` Phase 3.3 + 2.3.g (Admin review queue).
+> - **Layer 3 (Human Resolution UI)** — Implemented for the online path (Phase 3.3). A `StaleWriteError` on result amendment is captured into `conflict_queue`; an ADMIN resolves it on the Pending Reviews tab (Keep Mine / Keep Server / New Value), and the choice is written as a normal amendment. The offline-reconnect conflict path below still awaits an offline write queue.
 
 **Challenge:** Two users edit the same record while one is offline. Whose data wins?
 

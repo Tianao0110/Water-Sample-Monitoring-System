@@ -10,3 +10,4 @@ export * from './tests';
 export * from './results';
 export * from './audit';
 export * from './notifications';
+export * from './conflicts';

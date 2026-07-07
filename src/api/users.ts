@@ -1,5 +1,5 @@
 import { supabase, inviteSupabase } from '@/lib/supabase';
-import type { User, Role } from './types';
+import type { User, Role, AccountStatus } from './types';
 
 // PROFILE_COLUMNS deliberately excludes pwd_hash. With Phase 2.3 Supabase
 // Auth owning passwords, the client has no legitimate use for that column
@@ -7,7 +7,7 @@ import type { User, Role } from './types';
 // (PR review #1, wave 3). The column is slated for removal entirely in
 // Phase 2.3.e; until then, this constant is the chokepoint that keeps it
 // out of the browser.
-const PROFILE_COLUMNS = 'id, email, first_name, last_name, role, is_active, created_at' as const;
+const PROFILE_COLUMNS = 'id, email, first_name, last_name, role, account_status, created_at' as const;
 
 interface UserRow {
   id: string;
@@ -15,7 +15,7 @@ interface UserRow {
   first_name: string;
   last_name: string;
   role: Role;
-  is_active: boolean;
+  account_status: AccountStatus;
   created_at: string;
 }
 
@@ -26,7 +26,7 @@ function fromRow(r: UserRow): User {
     firstName: r.first_name,
     lastName: r.last_name,
     role: r.role,
-    isActive: r.is_active,
+    accountStatus: r.account_status,
     createdAt: r.created_at,
   };
 }
@@ -74,7 +74,7 @@ function toRow(u: User): UserRow {
     first_name: u.firstName,
     last_name: u.lastName,
     role: u.role,
-    is_active: u.isActive ?? true,
+    account_status: u.accountStatus ?? 'PENDING',
     created_at: u.createdAt,
   };
 }
@@ -106,7 +106,7 @@ export async function updateUser(
   if (patch.firstName !== undefined) row.first_name = patch.firstName;
   if (patch.lastName !== undefined) row.last_name = patch.lastName;
   if (patch.role !== undefined) row.role = patch.role;
-  if (patch.isActive !== undefined) row.is_active = patch.isActive;
+  if (patch.accountStatus !== undefined) row.account_status = patch.accountStatus;
   if (Object.keys(row).length === 0) return;
   const { error } = await supabase.from('users').update(row).eq('id', userId);
   if (error) throw error;
@@ -173,12 +173,14 @@ export async function sendPasswordReset(
 //      signUp metadata. The throwaway client keeps the admin's session
 //      intact — without it, signUp would swap the admin out for the
 //      brand-new user.
-//   2. If the caller asked for ADMIN or SUPER_ADMIN, the main client
-//      (admin's authenticated session) follows up with updateUser to
-//      promote. The trigger DELIBERATELY ignores any role in metadata
-//      because the anon key is in the browser bundle — anyone could
-//      otherwise self-promote via signUp({ data: { role: 'SUPER_ADMIN' }}).
-//      Promotion is gated by the users_update RLS policy (ADMIN+).
+//   2. The main client (admin's authenticated session) follows up with
+//      updateUser to flip the account to ACTIVE (Phase 2.3.g: the trigger
+//      now lands it PENDING) and, if ADMIN/SUPER_ADMIN was requested, to
+//      promote in the same call. The trigger DELIBERATELY ignores any
+//      role in metadata because the anon key is in the browser bundle —
+//      anyone could otherwise self-promote via
+//      signUp({ data: { role: 'SUPER_ADMIN' }}). Both the activation and
+//      the promotion are gated by the users_update RLS policy (ADMIN+).
 //
 // Returns the new user's id. Throws on duplicate email, weak password
 // (Supabase default min is 6 chars), or RLS denial on the promotion step.
@@ -197,18 +199,25 @@ export async function inviteUser(
   if (error) throw error;
   const newId = data.user?.id;
   if (!newId) throw new Error('signUp returned no user id');
-  if (role !== 'STAFF') {
-    try {
-      await updateUser(newId, { role });
-    } catch (err) {
-      // Auth user exists, public.users row exists at default role STAFF —
-      // surface the partial state instead of silently succeeding so the
-      // admin knows to finish the promotion via the role dropdown.
-      throw new Error(
-        `Account created as STAFF, but promotion to ${role} failed: ${(err as Error).message}. ` +
-          `Use the role dropdown to finish.`,
-      );
-    }
+  // Phase 2.3.g — the trigger lands every new auth user at
+  // account_status='PENDING', role='STAFF'. An admin invite is an
+  // explicit, trusted action, so activate the account immediately (and
+  // promote in the same call if a higher role was requested). Without
+  // this, an invited user would be stuck in the Pending Reviews queue.
+  const patch: Partial<Omit<User, 'id' | 'createdAt'>> = { accountStatus: 'ACTIVE' };
+  if (role !== 'STAFF') patch.role = role;
+  try {
+    await updateUser(newId, patch);
+  } catch (err) {
+    // Auth user + public.users row exist, but the row is still PENDING
+    // (and at role STAFF). Surface the partial state so the admin can
+    // finish from the Pending Reviews tab (approve) and the role dropdown
+    // (promote), rather than the account silently never going active.
+    throw new Error(
+      `Account created but could not be activated${role !== 'STAFF' ? `/promoted to ${role}` : ''}: ` +
+        `${(err as Error).message}. Approve it in Pending Reviews` +
+        `${role !== 'STAFF' ? ' and set the role via the dropdown' : ''}.`,
+    );
   }
   return newId;
 }

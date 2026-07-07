@@ -5,6 +5,12 @@
 
 export type Role = 'SUPER_ADMIN' | 'ADMIN' | 'STAFF';
 
+// Phase 2.3.g — account lifecycle. PENDING accounts (self-signups
+// awaiting SUPER_ADMIN approval) and SUSPENDED accounts (deactivated by
+// an admin) both fail the login gate; only ACTIVE may sign in. Replaces
+// the old is_active boolean so one field carries the full state.
+export type AccountStatus = 'PENDING' | 'ACTIVE' | 'SUSPENDED';
+
 export interface User {
   id: string;
   email: string;
@@ -12,7 +18,7 @@ export interface User {
   lastName: string;
   role: Role;
   createdAt: string;
-  isActive?: boolean;
+  accountStatus?: AccountStatus;
 }
 
 export interface AnalyticalMethod {
@@ -138,4 +144,32 @@ export interface Notification {
   isRead: boolean;
   createdAt: string;
   linkTo?: string;
+}
+
+// Phase 3.3 — one row per amendment that lost the optimistic-concurrency
+// race (StaleWriteError). Captures the value the user tried to write
+// ("mine") plus a snapshot of the server value that beat them, so an
+// ADMIN can resolve it instead of the edit being dropped.
+export type ConflictResolution = 'KEEP_MINE' | 'KEEP_SERVER' | 'NEW_VALUE';
+
+export interface Conflict {
+  id: string;
+  tableName: string; // 'result' for now
+  recordId: string;
+  paramName?: string;
+  attemptedValue: string;
+  attemptedReason?: string;
+  baseVersion: number;
+  attemptedBy: string;
+  attemptedAt: string;
+  serverValue: string;
+  serverVersion: number;
+  serverAmendedBy?: string;
+  status: 'OPEN' | 'RESOLVED';
+  resolution?: ConflictResolution;
+  resolvedValue?: string;
+  resolvedBy?: string;
+  resolvedReason?: string;
+  resolvedAt?: string;
+  createdAt?: string;
 }

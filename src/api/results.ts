@@ -72,6 +72,22 @@ export async function listResults(): Promise<Result[]> {
   return (data as ResultRow[] | null ?? []).map(fromRow);
 }
 
+// Fetch a single fresh result row by id. Phase 3.3 uses this after a
+// StaleWriteError on amend to snapshot the current server value (the
+// "theirs" side of the conflict) before filing it into conflict_queue —
+// the local copy is by definition stale at that point. maybeSingle()
+// returns null if the row is gone (deleted test), which the caller
+// surfaces rather than crashing.
+export async function getResultById(resultId: string): Promise<Result | null> {
+  const { data, error } = await supabase
+    .from('result')
+    .select('*')
+    .eq('id', resultId)
+    .maybeSingle();
+  if (error) throw error;
+  return data ? fromRow(data as ResultRow) : null;
+}
+
 // Bulk insert results for a test's result-entry submission. Append-only
 // by design — no UPDATE/DELETE on result rows other than amendment
 // (see amendResult below). Used by TestPg.onInput.
