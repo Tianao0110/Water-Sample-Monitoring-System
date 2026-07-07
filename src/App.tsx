@@ -5,7 +5,7 @@
  * See src/db.ts for the migration adapter and field mapping guide.
  * Schema file: /db/01_schema.sql (in project root)
  */
-import { useState, useEffect, useMemo, type ReactNode } from "react";
+import { useState, useEffect, useMemo, lazy, Suspense, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -38,16 +38,20 @@ import { SEED_METHODS, SEED_METHOD_PARAMS, TEST_TYPES, SU, SC, SS, STT, SRR, SAU
 import { checkR, gid, now, loadLS, saveLS, LS_VERSION, type PersistedData } from "@/shared/helpers";
 import { LoginPg } from "@/pages/LoginPg";
 import { RecoveryPg } from "@/pages/RecoveryPg";
-import { AuditPg } from "@/pages/AuditPg";
 import { DashboardPg } from "@/pages/DashboardPg";
 import { NotifPanel } from "@/pages/NotifPanel";
 import { SendNotifDialog } from "@/pages/SendNotifDialog";
-import { UserPg } from "@/pages/UserPg";
-import { ReviewPg } from "@/pages/ReviewPg";
-import { MethodsPg } from "@/pages/MethodsPg";
-import { ReportPg } from "@/pages/ReportPg";
 import { CocPg } from "@/pages/CocPg";
 import { TestPg } from "@/pages/TestPg";
+// Phase 3.5 — secondary tabs are lazy-loaded so their code (and the
+// Reports tab's jspdf/xlsx export path) stays out of the initial bundle
+// until the user first opens that tab. One Suspense boundary (below)
+// covers them.
+const AuditPg = lazy(() => import("@/pages/AuditPg").then(m => ({ default: m.AuditPg })));
+const UserPg = lazy(() => import("@/pages/UserPg").then(m => ({ default: m.UserPg })));
+const ReviewPg = lazy(() => import("@/pages/ReviewPg").then(m => ({ default: m.ReviewPg })));
+const MethodsPg = lazy(() => import("@/pages/MethodsPg").then(m => ({ default: m.MethodsPg })));
+const ReportPg = lazy(() => import("@/pages/ReportPg").then(m => ({ default: m.ReportPg })));
 
 
 /* ================================================================
@@ -119,10 +123,14 @@ export default function App(){
     // client already carries the session token by then).
     if(!user)return;
     (async()=>{
-      const[uRes,mRes,mpRes,cRes,sRes,tRes,rRes,aRes,nRes,cfRes]=await Promise.allSettled([
+      // Phase 3.5 — two-pass hydration. First load the tables the main UI
+      // needs (users/methods/params + COC/sample/test/result) and paint;
+      // then fetch the non-critical tables (audit log, notifications,
+      // conflicts) so a large audit table can't delay the dashboard's
+      // first render.
+      const[uRes,mRes,mpRes,cRes,sRes,tRes,rRes]=await Promise.allSettled([
         listUsers(),listMethods(),listMethodParams(),
         listCocs(),listSamples(),listTests(),listResults(),
-        listAuditLogs(),listNotifications(),listConflicts(),
       ]);
       if(uRes.status==="fulfilled"&&uRes.value.length)setUsers(uRes.value);
       if(mRes.status==="fulfilled"&&mRes.value.length)setMethods(mRes.value);
@@ -131,6 +139,10 @@ export default function App(){
       if(sRes.status==="fulfilled")setSamples(sRes.value);
       if(tRes.status==="fulfilled")setTests(tRes.value);
       if(rRes.status==="fulfilled")setResults(rRes.value);
+      // Second pass — non-critical tables.
+      const[aRes,nRes,cfRes]=await Promise.allSettled([
+        listAuditLogs(),listNotifications(),listConflicts(),
+      ]);
       if(aRes.status==="fulfilled")setAudit(aRes.value);
       if(nRes.status==="fulfilled")setNotifs(nRes.value);
       if(cfRes.status==="fulfilled")setConflicts(cfRes.value);
@@ -339,6 +351,8 @@ export default function App(){
   // Count of open items in the Pending Reviews tab (ADMIN+): accounts
   // awaiting approval (Phase 2.3.g) + open data conflicts (Phase 3.3).
   const pendingCount=user.role!=="STAFF"?(users.filter(u=>u.accountStatus==="PENDING").length+conflicts.filter(c=>c.status==="OPEN").length):0;
+  // Phase 3.5 — fallback shown while a lazy tab chunk loads on first open.
+  const lazyFb=<div className={`py-16 text-center text-sm ${t.sub}`}>Loading…</div>;
   // Mark-read is optimistic: flip local state immediately, push to
   // cloud in the background. Worst case on failure: the unread dot
   // reappears after next hydration, which is harmless.
@@ -386,6 +400,7 @@ export default function App(){
         <TabsTrigger value="audit" className={`text-xs ${t.ta}`}>Audit</TabsTrigger>
       </TabsList>
 
+      <Suspense fallback={lazyFb}>
       {/* Dashboard — Enhanced per PRD Section 5 */}
       <TabsContent className="lims-fadein" value="dash"><DashboardPg cocs={cocs} samples={samples} tests={tests} results={results} users={users} me={user} notifs={myNotifs} audit={audit} t={t} dark={dark} setTab={setTab} goSample={goSample} goCoc={(cid:string)=>{setFocusCoc(cid);setFocusSample("");setTab("test")}}/></TabsContent>
 
@@ -688,6 +703,7 @@ export default function App(){
       /></TabsContent>}
 
       <TabsContent className="lims-fadein" value="audit"><AuditPg logs={audit} users={users} me={user}/></TabsContent>
+      </Suspense>
     </Tabs></div>
 
     {/* Import Data Dialog */}

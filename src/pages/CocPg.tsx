@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -46,9 +46,14 @@ export function CocPg({cocs,samples,tests,users,me,goSample,onCreate,onEdit,onAd
     setEditCoc(null);
   };
 
-  const sorted=[...cocs].sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
   const q=search.toLowerCase();
-  const filtered=sorted.filter(c=>!q||c.cocNumber.toLowerCase().includes(q)||c.projectName.toLowerCase().includes(q)||c.cocDate.includes(q));
+  // Phase 3.5 — sort + filter cached so it doesn't re-run on every render
+  // (e.g. while typing in a dialog); recomputes only when COCs or the
+  // search term change.
+  const filtered=useMemo(()=>{
+    const sorted=[...cocs].sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
+    return sorted.filter(c=>!q||c.cocNumber.toLowerCase().includes(q)||c.projectName.toLowerCase().includes(q)||c.cocDate.includes(q));
+  },[cocs,q]);
 
   const create=()=>{
     if(!f.pn)return;

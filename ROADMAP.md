@@ -5,20 +5,10 @@ For shipped work, see `CHANGELOG.md`.
 
 ---
 
-## In scope — to do
+## In scope — all shipped
 
-### Phase 3.5 — Loading + render optimisation pass
-Audit every page after the 3.4 split for:
-
-- Filter / map / sort calls in render bodies that should be `useMemo`
-- Stable refs + `React.memo` for big subtrees
-- Lazy-load heavy tabs (`Reports` with jspdf, `Methods` with the param
-  editor) via `React.lazy` + Suspense so the first paint isn't blocked
-- Defer non-critical Supabase hydration so the dashboard renders
-  before audit + notifications finish loading
-
-Goal: no visible stall on COC or Results tab open, even with 50+ COCs
-and 1,000+ results.
+Phase 0 → 3.5 are delivered; see `CHANGELOG.md`. Nothing remains in the
+in-scope backlog.
 
 ---
 
@@ -245,6 +235,6 @@ to "actually deployed to a real lab":
 | 2.3.g + 3.3 | Shipped (3.3 online path; offline-reconnect deferred) | `CHANGELOG.md` |
 | 3.2 | Shipped | `CHANGELOG.md` |
 | 3.4 | Shipped | `CHANGELOG.md` |
-| 3.5 | Planned | this file |
+| 3.5 | Shipped | `CHANGELOG.md` |
 | 4.0 | Designed only | this file |
 | 5.0 | Designed only | this file |

@@ -70,12 +70,15 @@ export function ReportPg({cocs,samples,tests,results,users}:{cocs:COC[];samples:
   const[dateFrom,setDateFrom]=useState("");const[dateTo,setDateTo]=useState("");
   const[viewMode,setViewMode]=useState<"sample"|"method">("method");
 
-  const filteredCocs = cocs.filter(c=>{
+  // Phase 3.5 — cache the COC filter+sort; recomputes only when the data
+  // or the report filters (selection / date range) change, not on every
+  // keystroke or unrelated re-render.
+  const filteredCocs = useMemo(()=>cocs.filter(c=>{
     if(sel!=="all"&&c.id!==sel)return false;
     if(dateFrom&&c.cocDate<dateFrom)return false;
     if(dateTo&&c.cocDate>dateTo)return false;
     return true;
-  }).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
+  }).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)),[cocs,sel,dateFrom,dateTo]);
 
   // Build flat export rows — By Sample view
   const buildSampleRows=()=>{

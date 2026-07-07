@@ -3,11 +3,31 @@
 Phase-by-phase summary of what each delivery added. Chronological order
 within v3.x; newer phases appear at the top.
 
-For what's **planned** (Phase 3.5 render pass) and **designed but out of
-scope** (Phase 4.0 Archive, Phase 5.0 Production hardening), see
+Everything in scope (Phase 0 → 3.5) is shipped. For work **designed but
+out of scope** (Phase 4.0 Archive, Phase 5.0 Production hardening), see
 `ROADMAP.md`.
 
 ---
+
+## Phase 3.5 — Loading + render optimisation pass
+
+Builds on the 3.4 split. Behavior-neutral performance pass; build green.
+
+- **Lazy tabs.** Reports, Methods, Users, Review, and Audit are now
+  `React.lazy` behind a single Suspense boundary — their code (and the
+  Reports tab's jspdf/xlsx export path) leaves the initial bundle and
+  loads on first open. Main chunk 1,225 → 1,176 KB; each page becomes its
+  own chunk. Dashboard / COC / Results stay eager (default + core flow).
+- **Memoised hotspots.** CocPg's COC sort+filter and ReportPg's
+  `filteredCocs` are now `useMemo`'d so they don't re-run on unrelated
+  re-renders (TestPg was already memoised).
+- **Two-pass hydration.** Mount first loads the tables the main UI needs
+  (users/methods/params + COC/sample/test/result) and paints, then fetches
+  audit / notifications / conflicts in a second pass — a large audit table
+  no longer delays the dashboard's first render.
+- `React.memo` on page components was intentionally skipped: Radix mounts
+  only the active tab, so the win is small and would require pervasive
+  `useCallback` on the handler props for little benefit.
 
 ## Phase 3.4 — Split `src/App.tsx`
 
