@@ -12,14 +12,14 @@ import { Textarea } from "@/components/ui/textarea";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
-import type { User, COC, Sample, TestR, Result, AnalyticalMethod, MethodParam } from "@/shared/types";
+import type { User, COC, Sample, TestR, Result, AnalyticalMethod, MethodParam, ExceedanceReview } from "@/shared/types";
 import { cx } from "@/shared/theme";
 import { useCtx, useConfirmDelete, ConfirmDeleteDialog } from "@/shared/ui";
-import { checkR, getGL, getCurrentParams, gid, now } from "@/shared/helpers";
+import { checkR, getGL, getCurrentParams, gid, now, exceedanceLine } from "@/shared/helpers";
 import { TEST_TYPES } from "@/shared/seed";
 import { claimTest, refreshClaim, releaseClaim, parseClaimTimestamp, CLAIM_TTL_SECONDS, CLAIM_HEARTBEAT_MS } from "@/api";
 
-export function TestPg({cocs,samples,tests,results,users,currentUser,onInput,onUpdate,onDeleteTest,onAddTest,onVoidTest,onUpdateSampleAmount,onUpdateTestAmount,onForceReleaseClaim,notify,methods,methodParams}:{cocs:COC[];samples:Sample[];tests:TestR[];results:Result[];users:User[];currentUser:User;onInput:(tid:string,rs:Result[],amtUsed?:number)=>void;onUpdate:(rid:string,ov:string,nv:string,pn:string,uid:string,reason:string)=>void;onDeleteTest:(tid:string)=>void;onAddTest:(sid:string,t:TestR[])=>void;onVoidTest:(tid:string,reason:string)=>void;onUpdateSampleAmount:(sid:string,ia:number,au:string)=>void;onUpdateTestAmount:(tid:string,amt:number)=>void;onForceReleaseClaim:(tid:string)=>Promise<boolean>;notify:(m:string,t?:"ok"|"err")=>void;methods:AnalyticalMethod[];methodParams:MethodParam[]}){
+export function TestPg({cocs,samples,tests,results,reviews,onCompleteReview,users,currentUser,onInput,onUpdate,onDeleteTest,onAddTest,onVoidTest,onUpdateSampleAmount,onUpdateTestAmount,onForceReleaseClaim,notify,methods,methodParams}:{cocs:COC[];samples:Sample[];tests:TestR[];results:Result[];reviews:ExceedanceReview[];onCompleteReview:(reviewId:string,note:string)=>Promise<void>;users:User[];currentUser:User;onInput:(tid:string,rs:Result[],amtUsed?:number)=>void;onUpdate:(rid:string,ov:string,nv:string,pn:string,uid:string,reason:string)=>void;onDeleteTest:(tid:string)=>void;onAddTest:(sid:string,t:TestR[])=>void;onVoidTest:(tid:string,reason:string)=>void;onUpdateSampleAmount:(sid:string,ia:number,au:string)=>void;onUpdateTestAmount:(tid:string,amt:number)=>void;onForceReleaseClaim:(tid:string)=>Promise<boolean>;notify:(m:string,t?:"ok"|"err")=>void;methods:AnalyticalMethod[];methodParams:MethodParam[]}){
   const{dark,focusSample,setFocusSample,focusCoc,setFocusCoc}=useCtx();const t=cx(dark);
   const isAdmin=currentUser.role==="ADMIN"||currentUser.role==="SUPER_ADMIN";
   const activeMethods=methods.filter(m=>!m.isArchived);
@@ -46,6 +46,8 @@ export function TestPg({cocs,samples,tests,results,users,currentUser,onInput,onU
   const[bulkText,setBulkText]=useState("");
   const[bulkGrid,setBulkGrid]=useState<string[][]>([]);
   const[sampleMismatch,setSampleMismatch]=useState("");
+  // Phase 3.7 — exceedance review dialog
+  const[revId,setRevId]=useState<string|null>(null);const[revNote,setRevNote]=useState("");const[revBusy,setRevBusy]=useState(false);
 
   // Current sample context for paste validation
   const currentTestObj=iid?tests.find(x=>x.id===iid):null;
@@ -100,6 +102,14 @@ export function TestPg({cocs,samples,tests,results,users,currentUser,onInput,onU
     for(const arr of map.values())arr.sort((a,b)=>a.sortOrder-b.sortOrder);
     return map;
   },[methodParams]);
+  // Per test: its OPEN review (if any) and its most recent closed one.
+  const reviewsByTest=useMemo(()=>{
+    const m=new Map<string,{open?:ExceedanceReview;last?:ExceedanceReview}>();
+    for(const r of reviews){const e=m.get(r.testId)??{};
+      if(r.status==="OPEN")e.open=r;else if(!e.last||(r.reviewedAt??"")>(e.last.reviewedAt??""))e.last=r;
+      m.set(r.testId,e);}
+    return m;
+  },[reviews]);
   const resultsByTestId=useMemo(()=>{
     const map=new Map<string,Result[]>();
     for(const r of results){
@@ -627,6 +637,7 @@ export function TestPg({cocs,samples,tests,results,users,currentUser,onInput,onU
               const staffLocked2=currentUser.role==="STAFF"&&(isReview||isFinal);
               const locked=isFinal||staffLocked2;
               const isVoided=test.status==="VOIDED";
+              const openRv=reviewsByTest.get(test.id)?.open;const lastRv=reviewsByTest.get(test.id)?.last;
               // Phase 3.2 — live claim lock. Realtime keeps test.claimedBy
               // fresh across sessions; show whose lock it is (unless it's
               // ours or already past the TTL) and hide the entry button.
@@ -642,6 +653,9 @@ export function TestPg({cocs,samples,tests,results,users,currentUser,onInput,onU
                 <Badge variant="outline" className={`text-xs ${isVoided?"border-red-400 text-red-500 line-through":test.status==="COMPLETED"?t.bd:t.bp}`}>{test.status}</Badge>
                 <span className={`text-xs font-medium ${isVoided?"line-through":""}`}>{test.testType}{mVer&&<span className={`text-xs ${t.mut}`}>{mVer}</span>}</span>
                 {!isVoided&&fl>0&&<Badge variant="outline" className="text-xs border-red-400 text-red-500">{fl} exc.</Badge>}
+                {!isVoided&&openRv&&<Badge variant="outline" className="text-xs border-amber-400 text-amber-600" title={`Flagged: ${openRv.flaggedParams}`}>Review pending</Badge>}
+                {!isVoided&&!openRv&&lastRv&&(()=>{const rvu=users.find(u2=>u2.id===lastRv.reviewedBy);const tip=`Reviewed by ${rvu?`${rvu.firstName} ${rvu.lastName}`:"—"} ${(lastRv.reviewedAt??"").slice(0,16).replace("T"," ")}${lastRv.reviewNote?`: ${lastRv.reviewNote}`:""}`;
+                  return lastRv.outcome==="STILL_EXCEEDS"?<Badge variant="outline" className="text-xs border-red-300 text-red-500" title={tip}>Exceedance confirmed</Badge>:<Badge variant="outline" className={`text-xs ${t.bd}`} title={tip}>Exceedance cleared</Badge>})()}
                 {!isVoided&&<span className={`text-xs font-mono px-1.5 py-0.5 rounded ${completePct>=100?(dark?"bg-emerald-950/40 text-emerald-400":"bg-emerald-50 text-emerald-700"):completePct>0?(dark?"bg-amber-950/40 text-amber-400":"bg-amber-50 text-amber-700"):(dark?"bg-gray-800 text-gray-500":"bg-gray-100 text-gray-400")}`}>{filledParams}/{totalParams}</span>}
                 {isVoided&&tr.length>0&&<button onClick={()=>setShowVoidedResults(!showVoidedResults)} className={`text-xs underline ${dark?"text-gray-500 hover:text-gray-300":"text-gray-400 hover:text-gray-600"}`}>{showVoidedResults?"Hide":"Show"} {tr.length} result{tr.length>1?"s":""}</button>}
               </div>
@@ -652,6 +666,7 @@ export function TestPg({cocs,samples,tests,results,users,currentUser,onInput,onU
                   {!isVoided&&!locked&&!claimedByOther&&test.status==="PENDING"&&<Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white lims-btn-press text-xs h-7" onClick={()=>openInput(test.id,test.testType)}>Input</Button>}
                   {!isVoided&&!locked&&!claimedByOther&&test.status==="COMPLETED"&&missingCount>0&&<Button size="sm" variant="outline" className="text-xs h-7" onClick={()=>openInput(test.id,test.testType)}>+ Add ({missingCount})</Button>}
                   {!isVoided&&!locked&&isAdmin&&isEmpty&&<Button size="sm" variant="outline" className="text-xs h-7 text-red-500 border-red-300 hover:bg-red-50" onClick={()=>del.requestDelete("Remove Test",`Remove ${test.testType} from this sample? This cannot be undone.`,()=>onDeleteTest(test.id))}>Remove</Button>}
+                  {!isVoided&&isAdmin&&openRv&&<Button size="sm" variant="outline" className="text-xs h-7 text-amber-600 border-amber-300 hover:bg-amber-50" onClick={()=>{setRevId(openRv.id);setRevNote("")}}>Review</Button>}
                   {!isVoided&&!locked&&isAdmin&&!isEmpty&&<Button size="sm" variant="outline" className="text-xs h-7 text-amber-600 border-amber-300 hover:bg-amber-50" onClick={()=>{setVoidTid(test.id);setVoidReason("")}}>Void</Button>}
                 </div>
               </div></CardHeader>
@@ -671,6 +686,35 @@ export function TestPg({cocs,samples,tests,results,users,currentUser,onInput,onU
     ))}
     {cocGroups.length===0&&<div className={`text-center py-12 ${t.mut}`}><div className="text-3xl mb-3">🔬</div><div className="text-sm font-medium mb-1">No test results to display</div><div className="text-xs">{cocs.length===0?"Create a COC first, then come back here to enter results.":"Select a COC from the dropdown above, or click a Sample ID in the COC tab to jump here."}</div></div>}
     <ConfirmDeleteDialog state={del.state} close={del.close} setInput={del.setInput} confirm={del.confirm} dark={dark}/>
+
+    {/* Exceedance Review Dialog (Phase 3.7) */}
+    {(()=>{const rv=revId?reviews.find(r=>r.id===revId):undefined;if(!rv||rv.status!=="OPEN")return null;
+      const rt=tests.find(x=>x.id===rv.testId);const rsm=samples.find(x=>x.id===rt?.sampleId);
+      const tr=resultsByTestId.get(rv.testId)??[];
+      const failing=tr.filter(r=>checkR(r.paramName,r.value,r)==="fail");
+      const corrected=tr.filter(r=>!!r.originalValue&&checkR(r.paramName,r.originalValue,r)==="fail"&&checkR(r.paramName,r.value,r)!=="fail");
+      const opener=users.find(u2=>u2.id===rv.openedBy);const openerName=opener?`${opener.firstName} ${opener.lastName}`:"the technician";
+      return(
+    <Dialog open onOpenChange={o=>{if(!o&&!revBusy)setRevId(null)}}>
+      <DialogContent className={`max-w-lg ${t.dlg}`}>
+        <DialogHeader><DialogTitle className="text-sm text-amber-600">Exceedance review — {rsm?.sampleId} · {rt?.testType}</DialogTitle>
+          <DialogDescription className="text-sm text-gray-500">Flagged {rv.openedAt.slice(0,16).replace("T"," ")} by {openerName}. Re-check the raw data. To correct a value, close this dialog and use “edit” on the result row, then come back and complete the review.</DialogDescription></DialogHeader>
+        <div className="space-y-3 py-2">
+          <div className="space-y-1">
+            <div className={`text-xs font-medium ${t.sub}`}>{failing.length?`Over guideline now (${failing.length})`:"No values over guideline now"}</div>
+            {failing.map(r=><div key={r.id} className={`text-xs font-mono ${t.fl}`}>{exceedanceLine(r)}</div>)}
+            {corrected.map(r=><div key={r.id} className={`text-xs font-mono ${t.ps}`}>✓ {r.paramName}: {r.originalValue} → {r.value}{r.unit?" "+r.unit:""} (corrected)</div>)}
+          </div>
+          <div className="space-y-1"><Label className={`text-xs ${t.sub}`}>Review note (optional)</Label><Textarea className={`text-xs min-h-[50px] ${t.inp}`} placeholder="e.g., Re-ran the sample; duplicate agrees within 5 %." value={revNote} onChange={e=>setRevNote(e.target.value)}/></div>
+          <div className={`text-xs p-2 rounded border ${t.wrn}`}>{failing.length?"Completing the review confirms the exceedance and notifies the SUPER_ADMIN once."
+            :rv.openedBy===currentUser.id?"Completing the review closes it.":`Completing the review closes it and tells ${openerName} the values are back within guidelines.`}</div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" size="sm" className="text-xs h-8" disabled={revBusy} onClick={()=>setRevId(null)}>Close</Button>
+          <Button size="sm" className="bg-amber-500 hover:bg-amber-600 text-white lims-btn-press text-xs h-8" disabled={revBusy} onClick={async()=>{setRevBusy(true);try{await onCompleteReview(rv.id,revNote);setRevId(null);setRevNote("")}finally{setRevBusy(false)}}}>{revBusy?"Saving…":failing.length?"Confirm & report":"Complete review"}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>)})()}
 
     {/* Void Test Dialog */}
     <Dialog open={!!voidTid} onOpenChange={o=>!o&&setVoidTid(null)}>

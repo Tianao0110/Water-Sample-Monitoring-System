@@ -50,7 +50,7 @@ Login is backed by Supabase Auth. A fresh install has no login accounts: the fir
 
 ### Public demo
 
-A demo deployment (`VITE_DEMO_MODE=true` + `db/11_demo_data.sql`) shows two click-to-fill accounts on the login screen:
+A demo deployment (`VITE_DEMO_MODE=true` + `db/12_demo_data.sql`) shows two click-to-fill accounts on the login screen:
 
 | Email | Role |
 |-------|------|
@@ -232,7 +232,7 @@ When logged in as STAFF, a task list appears showing tests that need results. Cl
 3. Leave any parameter blank to skip it — only filled values are submitted
 4. Click **Submit**
 
-The test status changes to COMPLETED after submitting. Exceedances are automatically detected and notifications are sent.
+The test status changes to COMPLETED after submitting. If any value is over its guideline, an **exceedance review** opens on that test and every ADMIN and SUPER_ADMIN is notified (not the whole lab).
 
 ### Supplementing Missing Parameters
 
@@ -241,6 +241,17 @@ If a COMPLETED test has parameters that were not entered:
 - A **+ Add (N)** button appears on the test card, where N is the number of missing parameters
 - Click it to open the input dialog showing only the un-entered parameters
 - Submit to add the missing results without affecting existing data
+
+### Reviewing an Exceedance (ADMIN / SUPER_ADMIN)
+
+A test with values over guideline shows a **Review pending** badge, and reviewers get an *Exceedance needs review* notification that opens the sample.
+
+1. Re-check the raw data. If a value was entered wrong, correct it with **edit** on the result row (the original is kept).
+2. Click **Review** on the test card, optionally add a note, and complete the review. The outcome follows the values as they stand:
+   - **Still over guideline** (confirmed as-is, or corrected but still high/low) → the SUPER_ADMIN is notified once. The card shows *Exceedance confirmed*.
+   - **Back within guideline** → the technician who entered the data is notified. The card shows *Exceedance cleared*.
+
+A completed review cannot be edited; only one review per test can be open at a time.
 
 ### Amending a Result
 
@@ -410,8 +421,9 @@ Each row shows: timestamp, user name, action type (INSERT / UPDATE / DELETE), ta
 
 | Type | Triggered By |
 |------|--------------|
-| Exceedance | Submitted results include values over their guideline, or an amendment pushes a value over it. Sent to everyone; clicking it opens that sample. |
-| Completed | A completed test is voided and re-created |
+| Exceedance — needs review | Results over guideline were submitted (or an amendment pushed a value over). Sent to every ADMIN and SUPER_ADMIN. |
+| Exceedance — confirmed | A reviewer completed the review and values are still over guideline. Sent once to the SUPER_ADMIN(s). |
+| Completed | A review closed with values corrected back into range (sent to the technician who entered them), or a completed test was voided and re-created |
 | Announcement | Manually sent by ADMIN or SUPER_ADMIN |
 | Role change | A user's role has been modified |
 | Framework | An analytical method has been updated |

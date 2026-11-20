@@ -24,7 +24,8 @@ next number:
 | 08 | `db/08_conflict_queue.sql` | `conflict_queue` table for amendments that lost an optimistic-concurrency race. |
 | 09 | `db/09_realtime.sql` | Adds `test`, `users`, `conflict_queue` to the Realtime publication. |
 | 10 | `db/10_harden_auth.sql` | Enforces ACTIVE-only access and role/status changes in the database itself. |
-| 11 | `db/11_demo_data.sql` | **Public demo deployments only** — synthetic dataset + nightly reset. See below. |
+| 11 | `db/11_exceedance_review.sql` | `exceedance_review` table: exceedances go to reviewers, confirmed ones are reported to the SUPER_ADMIN. |
+| 12 | `db/12_demo_data.sql` | **Public demo deployments only** — synthetic dataset + nightly reset. See below. |
 
 Then in **Authentication → Sign In / Providers → Email**:
 - **Allow new users to sign up**: ON (admin invite flow uses the anon `signUp` endpoint — see the known-limitation note in README).
@@ -52,12 +53,12 @@ Then in **Authentication → URL Configuration**:
 
 ## Public demo deployment
 
-1. Fresh install 01 → 10 and the first administrator, as above.
+1. Fresh install 01 → 11 and the first administrator, as above.
 2. **Authentication → Users → Add user** (Auto Confirm) for
    `demo.admin@example.com` and `demo.staff@example.com`. Any password —
    the reset replaces it with the public demo password from
    `src/shared/demo.ts`.
-3. Run `db/11_demo_data.sql`. It generates the dataset and schedules
+3. Run `db/12_demo_data.sql`. It generates the dataset and schedules
    `demo.reset_demo_data()` nightly at 09:00 UTC with pg_cron. If it
    reports pg_cron unavailable, enable **pg_cron** under
    **Database → Extensions** and run the file again.
@@ -74,7 +75,7 @@ The nightly reset keeps every SUPER_ADMIN and the demo people and
 `db/maintenance/wipe_everything.sql` removes every table, function,
 the demo schema and cron job, and **all Auth accounts**, leaving an
 empty project with the same URL and API keys. Back up first if
-anything in the database matters, then run 01 → 11 again.
+anything in the database matters, then run 01 → 12 again.
 
 ---
 
@@ -94,8 +95,9 @@ wasteful. Phase ↔ file mapping:
 - **Phase 3.3** → `db/08_conflict_queue.sql`
 - **Phase 3.2** → `db/09_realtime.sql`
 - **Phase 3.6** → `db/10_harden_auth.sql` — **run this on every existing install**; it closes a privilege-escalation hole.
+- **Phase 3.7** → `db/11_exceedance_review.sql`
 
-If you're unsure what's already applied, re-running 02 → 10 in order
+If you're unsure what's already applied, re-running 02 → 11 in order
 is safe — no destructive operations happen on idempotent paths.
 
 ---

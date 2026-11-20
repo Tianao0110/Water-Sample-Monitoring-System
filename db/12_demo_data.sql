@@ -12,8 +12,8 @@
 --     methods, and the reset function
 --   * demo.reset_demo_data(): rebuilds a realistic, fully synthetic lab
 --     history (~20 COCs over the last four months: completed, pending and
---     partially entered tests, exceedances, amendments, FINAL COCs, an open
---     conflict, announcements). Dates are relative to the day it runs, so
+--     partially entered tests, exceedances with open and completed reviews,
+--     amendments, FINAL COCs, an open conflict, announcements). Dates are relative to the day it runs, so
 --     the demo always looks current. It also restores the demo accounts'
 --     roles and password and removes accounts created by visitors.
 --   * a pg_cron job that runs the reset every night at 09:00 UTC
@@ -29,7 +29,7 @@
 --      The reset keeps every SUPER_ADMIN and deletes all other non-demo
 --      accounts, so promote yourself first.
 --
--- Run after 01–10. Re-running is safe: it re-creates the function, re-
+-- Run after 01–11. Re-running is safe: it re-creates the function, re-
 -- schedules the job, and resets the data.
 -- ============================================================
 
@@ -157,6 +157,33 @@ RETURNS TEXT LANGUAGE sql IMMUTABLE AS $$
               ELSE demo.sig(v) END;
 $$;
 
+-- Exceedance summary for one test, worded exactly like the app's
+-- exceedanceSummary() in src/shared/helpers.tsx: first three, then
+-- "+N more", in method-parameter order. p_as_entered = TRUE reads each
+-- value as first entered (original_value), FALSE the current value.
+CREATE OR REPLACE FUNCTION demo.exceed_summary(p_test TEXT, p_as_entered BOOLEAN, OUT n INT, OUT txt TEXT)
+LANGUAGE sql STABLE AS $$
+  SELECT count(*)::int,
+         string_agg(line, '; ' ORDER BY ord) FILTER (WHERE ord <= 3)
+           || CASE WHEN count(*) > 3 THEN format('; +%s more', count(*) - 3) ELSE '' END
+    FROM (SELECT row_number() OVER (ORDER BY mp.sort_order) AS ord,
+                 r.param_name || ' = ' || x.v || CASE WHEN r.unit <> '' THEN ' ' || r.unit ELSE '' END
+                 || ' (guideline ' || CASE WHEN r.param_name = 'pH' THEN '6.5-' ELSE r.guideline_op_snapshot || ' ' END
+                 || trim_scale(r.guideline_value_snapshot)::text || ')' AS line
+            FROM public.result r
+            JOIN public.test t ON t.id = r.test_id
+            JOIN public.method_parameter mp
+              ON mp.method_id = t.method_id AND mp.method_version = t.method_version_snapshot
+             AND mp.name = r.param_name
+            CROSS JOIN LATERAL (SELECT CASE WHEN p_as_entered THEN COALESCE(r.original_value, r.value)
+                                            ELSE r.value END AS v) x
+           WHERE r.test_id = p_test
+             AND r.guideline_value_snapshot IS NOT NULL
+             AND CASE WHEN r.param_name = 'pH'
+                      THEN x.v::numeric < 6.5 OR x.v::numeric > r.guideline_value_snapshot
+                      ELSE r.guideline_op_snapshot = '<=' AND x.v::numeric > r.guideline_value_snapshot END) s;
+$$;
+
 -- ------------------------------------------------------------
 -- The reset.
 -- ------------------------------------------------------------
@@ -178,6 +205,10 @@ DECLARE
     'Field-filtered for dissolved metals; keep at 4 °C',
     'Phone the client about any guideline exceedance',
     'Composite sample — see attached field sheet'];
+  c_confirm_notes CONSTANT TEXT[] := ARRAY[
+    'Re-ran the sample; duplicate agrees within 5 %.',
+    'Checked against the raw instrument file; value confirmed.',
+    'Calibration and blanks verified; result stands.'];
 
   -- Timestamps are written as UTC wall-clock, the same way the app's
   -- now() writes them. Nothing is newer than 12 h ago, so no viewer
@@ -206,7 +237,9 @@ DECLARE
   v_text TEXT; v_orig_text TEXT; v_reason TEXT;
   v_result TEXT; v_amend_at TIMESTAMP; v_amender TEXT;
   v_cf RECORD;
-  v_exc_n INT; v_exc_text TEXT;
+  v_exc_n INT; v_exc_text TEXT; v_cur_n INT; v_cur_text TEXT;
+  v_force_left BOOLEAN; v_forced INT := 0; v_hit BOOLEAN;
+  v_rev TEXT; v_rev_at TIMESTAMP; v_reviewer TEXT; v_rname TEXT; v_note TEXT; v_outcome TEXT;
 BEGIN
   -- ---------- 0. Preconditions ----------
   IF (SELECT count(*) FROM auth.users a JOIN demo.people d ON d.email = a.email WHERE d.is_login)
@@ -216,12 +249,12 @@ BEGIN
   END IF;
   IF NOT EXISTS (SELECT 1 FROM public.users u JOIN auth.users a ON a.email = u.email
                  WHERE u.role = 'SUPER_ADMIN' AND u.account_status = 'ACTIVE') THEN
-    RAISE EXCEPTION 'No SUPER_ADMIN login found. Promote your own account first (see the header of db/11_demo_data.sql); '
+    RAISE EXCEPTION 'No SUPER_ADMIN login found. Promote your own account first (see the header of db/12_demo_data.sql); '
                     'the reset deletes every other non-demo account.';
   END IF;
 
   -- ---------- 1. Clear operational data + methods ----------
-  TRUNCATE public.conflict_queue, public.notification, public.audit_log, public.result,
+  TRUNCATE public.exceedance_review, public.conflict_queue, public.notification, public.audit_log, public.result,
            public.test, public.sample, public.coc, public.method_parameter, public.analytical_method;
 
   -- ---------- 2. Accounts ----------
@@ -343,6 +376,10 @@ BEGIN
         SELECT count(*) INTO v_pcount FROM public.method_parameter WHERE method_id = v_mid AND method_version = 1;
         -- A few completed tests miss some parameters → "+ Add (N)" in the UI.
         v_partial := v_pcount > 3 AND random() < 0.06;
+        -- Guarantee a couple of exceedances in the last ~10 days, so the
+        -- demo always has open reviews waiting for a reviewer.
+        v_force_left := v_age <= 10 AND v_forced < 2 AND v_mname IN ('ICP', 'IC', 'pH-Conductivity');
+        IF v_force_left THEN v_forced := v_forced + 1; END IF;
 
         -- Linked values: DM ≤ TM per element; alkalinity / carbon species
         -- derived from each other so the numbers are chemically coherent.
@@ -377,24 +414,31 @@ BEGIN
           IF v_derived ? p.name THEN
             v_val := (v_derived ->> p.name)::numeric;
           ELSIF p.name = 'pH' THEN
-            v_val := CASE WHEN random() < pr.exceed * 5 THEN 8.55 + random()::numeric * 0.5
+            v_hit := v_force_left OR random() < pr.exceed * 5;
+            v_force_left := v_force_left AND NOT v_hit;
+            v_val := CASE WHEN v_hit THEN 8.55 + random()::numeric * 0.5
                           ELSE 6.9 + random()::numeric * 1.3 END;
           ELSIF p.name ~ ' Spike$' THEN
             v_val := 85 + random()::numeric * 30;                       -- spike recovery
           ELSIF p.name ~ ' (DM|TM)$' THEN
             IF NOT v_elem ? v_base THEN
-              v_tm := CASE
-                WHEN p.guideline_value IS NULL THEN
-                  demo.lrnd((SELECT lo FROM demo.param_ranges WHERE base = v_base),
-                            (SELECT hi FROM demo.param_ranges WHERE base = v_base))
-                WHEN random() < pr.exceed THEN p.guideline_value * (1.05 + random()::numeric * 0.8)
-                ELSE p.guideline_value * demo.lrnd(0.01, 0.6) END;
+              IF p.guideline_value IS NULL THEN
+                v_tm := demo.lrnd((SELECT lo FROM demo.param_ranges WHERE base = v_base),
+                                  (SELECT hi FROM demo.param_ranges WHERE base = v_base));
+              ELSE
+                v_hit := v_force_left OR random() < pr.exceed;
+                v_force_left := v_force_left AND NOT v_hit;
+                v_tm := CASE WHEN v_hit THEN p.guideline_value * (1.05 + random()::numeric * 0.8)
+                             ELSE p.guideline_value * demo.lrnd(0.01, 0.6) END;
+              END IF;
               v_elem := v_elem || jsonb_build_object(v_base, v_tm);
             END IF;
             v_tm := (v_elem ->> v_base)::numeric;
             v_val := CASE WHEN p.name ~ ' DM$' THEN v_tm * (0.45 + random()::numeric * 0.45) ELSE v_tm END;
           ELSIF p.guideline_value IS NOT NULL THEN
-            v_val := CASE WHEN random() < pr.exceed THEN p.guideline_value * (1.05 + random()::numeric * 0.8)
+            v_hit := v_force_left OR random() < pr.exceed;
+            v_force_left := v_force_left AND NOT v_hit;
+            v_val := CASE WHEN v_hit THEN p.guideline_value * (1.05 + random()::numeric * 0.8)
                           ELSE p.guideline_value * demo.lrnd(0.01, 0.6) END;
           ELSE
             v_val := demo.lrnd(COALESCE((SELECT lo FROM demo.param_ranges WHERE base = p.name), 0.1),
@@ -440,34 +484,60 @@ BEGIN
           END IF;
         END LOOP;
 
-        -- Exceedance notice for this test, worded exactly like the app's
-        -- (exceedanceSummary in src/shared/helpers.tsx). Uses the value as
-        -- first entered, since that is what the notice was raised on.
-        SELECT count(*), string_agg(line, '; ' ORDER BY ord) FILTER (WHERE ord <= 3)
-          INTO v_exc_n, v_exc_text
-          FROM (SELECT row_number() OVER (ORDER BY mp.sort_order) AS ord,
-                       r.param_name || ' = ' || COALESCE(r.original_value, r.value)
-                       || CASE WHEN r.unit <> '' THEN ' ' || r.unit ELSE '' END
-                       || ' (guideline '
-                       || CASE WHEN r.param_name = 'pH' THEN '6.5-' ELSE r.guideline_op_snapshot || ' ' END
-                       || trim_scale(r.guideline_value_snapshot)::text || ')' AS line
-                  FROM public.result r
-                  JOIN public.method_parameter mp
-                    ON mp.method_id = v_mid AND mp.method_version = 1 AND mp.name = r.param_name
-                 WHERE r.test_id = v_test
-                   AND r.guideline_value_snapshot IS NOT NULL
-                   AND CASE WHEN r.param_name = 'pH'
-                            THEN COALESCE(r.original_value, r.value)::numeric < 6.5
-                              OR COALESCE(r.original_value, r.value)::numeric > r.guideline_value_snapshot
-                            ELSE r.guideline_op_snapshot = '<='
-                             AND COALESCE(r.original_value, r.value)::numeric > r.guideline_value_snapshot
-                       END) x;
+        -- Exceedance review (db/11), mirroring the app: the request goes
+        -- to every reviewer except whoever entered the data; recent ones are
+        -- still open, older ones were reviewed and either reported to the
+        -- SUPER_ADMIN or, when corrected into range, sent back to the
+        -- technician.
+        SELECT n, txt INTO v_exc_n, v_exc_text FROM demo.exceed_summary(v_test, TRUE);
         IF v_exc_n > 0 THEN
+          v_rev := gen_random_uuid()::text;
+          INSERT INTO public.audit_log (id, user_id, action, table_name, record_id, old_value, new_value, created_at)
+          VALUES (gen_random_uuid()::text, v_entrant, 'INSERT', 'exceedance_review', v_rev, '', v_exc_text, v_entry);
           INSERT INTO public.notification (id, type, title, message, recipient_id, sender_id, is_read, link_to, created_at)
-          VALUES (gen_random_uuid()::text, 'exceedance',
-                  format('Exceedance: %s · %s', v_sample_no, v_mname),
-                  v_exc_text || CASE WHEN v_exc_n > 3 THEN format('; +%s more', v_exc_n - 3) ELSE '' END,
-                  NULL, v_entrant, v_entry < v_latest - INTERVAL '30 days', 'sample:' || v_sample, v_entry);
+          SELECT gen_random_uuid()::text, 'exceedance', format('Exceedance needs review: %s · %s', v_sample_no, v_mname),
+                 v_exc_text, u.id, v_entrant, v_age > 10, 'sample:' || v_sample, v_entry
+            FROM public.users u
+           WHERE u.role IN ('ADMIN', 'SUPER_ADMIN') AND u.account_status = 'ACTIVE'
+             AND u.id <> 'u1' AND u.id <> v_entrant;
+
+          IF v_age <= 10 THEN
+            INSERT INTO public.exceedance_review (id, test_id, status, flagged_params, opened_by, opened_at)
+            VALUES (v_rev, v_test, 'OPEN', v_exc_text, v_entrant, v_entry);
+          ELSE
+            -- Reviewed within ~2 days, and after any corrections were made.
+            v_rev_at := date_trunc('minute', LEAST(
+              GREATEST(v_entry + INTERVAL '3 hours' + random() * INTERVAL '2 days',
+                       COALESCE((SELECT max(amended_at) FROM public.result WHERE test_id = v_test), v_entry)
+                         + INTERVAL '30 minutes'),
+              v_latest));
+            v_reviewer := v_admins[1 + floor(random() * array_length(v_admins, 1))::int];
+            SELECT first_name || ' ' || last_name INTO v_rname FROM public.users WHERE id = v_reviewer;
+            SELECT n, txt INTO v_cur_n, v_cur_text FROM demo.exceed_summary(v_test, FALSE);
+            v_outcome := CASE WHEN v_cur_n > 0 THEN 'STILL_EXCEEDS' ELSE 'BACK_IN_RANGE' END;
+            v_note := CASE WHEN v_cur_n > 0
+                           THEN c_confirm_notes[1 + floor(random() * array_length(c_confirm_notes, 1))::int]
+                           ELSE 'Entry error corrected; value is within guideline.' END;
+            INSERT INTO public.exceedance_review (id, test_id, status, flagged_params, opened_by, opened_at,
+                                                  outcome, review_note, reviewed_by, reviewed_at)
+            VALUES (v_rev, v_test, 'CLOSED', v_exc_text, v_entrant, v_entry, v_outcome, v_note, v_reviewer, v_rev_at);
+            INSERT INTO public.audit_log (id, user_id, action, table_name, record_id, old_value, new_value, created_at)
+            VALUES (gen_random_uuid()::text, v_reviewer, 'UPDATE', 'exceedance_review', v_rev, 'OPEN',
+                    'CLOSED: ' || v_outcome || ' | ' || v_note, v_rev_at);
+            IF v_cur_n > 0 THEN
+              INSERT INTO public.notification (id, type, title, message, recipient_id, sender_id, is_read, link_to, created_at)
+              SELECT gen_random_uuid()::text, 'exceedance', format('Exceedance confirmed: %s · %s', v_sample_no, v_mname),
+                     v_cur_text || ' — reviewed by ' || v_rname || ': ' || v_note, u.id, v_reviewer,
+                     v_rev_at < v_latest - INTERVAL '30 days', 'sample:' || v_sample, v_rev_at
+                FROM public.users u
+               WHERE u.role = 'SUPER_ADMIN' AND u.account_status = 'ACTIVE' AND u.id <> 'u1' AND u.id <> v_reviewer;
+            ELSIF v_entrant <> v_reviewer THEN
+              INSERT INTO public.notification (id, type, title, message, recipient_id, sender_id, is_read, link_to, created_at)
+              VALUES (gen_random_uuid()::text, 'completed', format('Exceedance cleared: %s · %s', v_sample_no, v_mname),
+                      'Corrected values are back within guidelines — reviewed by ' || v_rname || ': ' || v_note,
+                      v_entrant, v_reviewer, v_rev_at < v_latest - INTERVAL '30 days', 'sample:' || v_sample, v_rev_at);
+            END IF;
+          END IF;
         END IF;
       END LOOP;
     END LOOP;
@@ -520,7 +590,7 @@ BEGIN
   -- ---------- 6. Announcements ----------
   INSERT INTO public.notification (id, type, title, message, recipient_id, sender_id, is_read, link_to, created_at) VALUES
     (gen_random_uuid()::text, 'announcement', 'Welcome to the demo',
-     'Everything here is synthetic. Try entering results on a PENDING test, amending a value, opening the same test in two browsers to see the input lock, or exporting a report. The demo resets every night.',
+     'Everything here is synthetic. Try entering results on a PENDING test (a value over its guideline opens an exceedance review), completing a review as the Lab Manager, opening the same test in two browsers to see the input lock, or exporting a report. The demo resets every night.',
      NULL, v_admin_login, FALSE, NULL, v_latest),
     (gen_random_uuid()::text, 'announcement', 'ICP-OES maintenance',
      'Torch and nebulizer replacement is scheduled for Thursday 09:00–12:00. Please queue ICP samples around it.',
@@ -529,11 +599,12 @@ BEGIN
      'Spike recoveries outside 85–115 % now require a re-run before results are entered.',
      NULL, v_admin_login, TRUE, 'methods', v_latest - INTERVAL '33 days');
 
-  RETURN format('demo reset: %s COCs, %s samples, %s tests (%s pending), %s results (%s amended), %s audit rows, %s notifications',
+  RETURN format('demo reset: %s COCs, %s samples, %s tests (%s pending), %s results (%s amended), %s audit rows, %s notifications, %s exceedance reviews (%s open)',
     (SELECT count(*) FROM public.coc), (SELECT count(*) FROM public.sample),
     (SELECT count(*) FROM public.test), (SELECT count(*) FROM public.test WHERE status = 'PENDING'),
     (SELECT count(*) FROM public.result), (SELECT count(*) FROM public.result WHERE original_value IS NOT NULL),
-    (SELECT count(*) FROM public.audit_log), (SELECT count(*) FROM public.notification));
+    (SELECT count(*) FROM public.audit_log), (SELECT count(*) FROM public.notification),
+    (SELECT count(*) FROM public.exceedance_review), (SELECT count(*) FROM public.exceedance_review WHERE status = 'OPEN'));
 END;
 $$;
 

@@ -11,3 +11,4 @@ export * from './results';
 export * from './audit';
 export * from './notifications';
 export * from './conflicts';
+export * from './reviews';

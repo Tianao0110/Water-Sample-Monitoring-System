@@ -4,7 +4,7 @@
 -- What it removes (cannot be undone):
 --   * every table, view and function this project created in the
 --     `public` schema (all COCs, samples, results, audit log, users …)
---   * the `demo` schema (db/11_demo_data.sql) and its nightly cron job
+--   * the `demo` schema (db/12_demo_data.sql) and its nightly cron job
 --   * the on_auth_user_created trigger on auth.users
 --   * EVERY Supabase Auth account (auth.users) — nobody can sign in
 --     afterwards until you create accounts again

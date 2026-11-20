@@ -27,7 +27,7 @@ out of scope** (Phase 4.0 Archive, Phase 5.0 Production hardening), see
 - **Fresh install fixed.** `db/06` inserted into `pwd_hash`, a column
   `db/01` no longer has, so a fresh install failed at 06. The seed user
   is now a system profile that owns the methods and cannot sign in.
-- **Public demo (`db/11_demo_data.sql`, `VITE_DEMO_MODE`).** Deterministic
+- **Public demo (`db/12_demo_data.sql`, `VITE_DEMO_MODE`).** Deterministic
   synthetic history (~20 COCs, ~1,700 results, exceedances, amendments,
   FINAL COCs, an open conflict) with dates relative to today, rebuilt
   nightly by pg_cron along with the demo accounts. Login screen shows
@@ -36,11 +36,16 @@ out of scope** (Phase 4.0 Archive, Phase 5.0 Production hardening), see
   institution name ("ARIS" / its department tagline) is gone from the
   title, nav, login, export filenames (`WSMS_…`) and PDF footer; the
   name lives in `src/shared/brand.ts`.
-- **Exceedance notifications.** The manual promised them but nothing
-  sent them. Submitting results with values over their guideline, or an
-  amendment that pushes a value over it, now broadcasts an `exceedance`
-  notification listing the offending parameters; clicking it opens that
-  sample. The demo dataset writes its notifications in the same format.
+- **Exceedance review (`db/11_exceedance_review.sql`).** The manual
+  promised exceedance notifications but nothing sent them. Now results
+  over guideline (on entry, or after an amendment) open one review per
+  test and notify the reviewers (ADMIN + SUPER_ADMIN) instead of the
+  whole lab. A reviewer re-checks, corrects if needed, and completes the
+  review: still over guideline → one notice to the SUPER_ADMIN(s); back
+  in range → one notice to the technician. Enforced by RLS (only
+  reviewers close, only in their own name; closed reviews are immutable;
+  one open review per test). Notifications link straight to the sample.
+  The demo dataset produces reviews in every state with identical wording.
 - `db/maintenance/wipe_everything.sql` for rebuilding a project from
   scratch.
 

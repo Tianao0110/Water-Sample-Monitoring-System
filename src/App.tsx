@@ -27,17 +27,18 @@ import {
   listAuditLogs, insertAuditLog,
   listNotifications, insertNotification, markNotificationRead, markAllNotificationsRead,
   listConflicts, insertConflict, resolveConflict,
+  listReviews, insertReview, completeReview,
   isFriendlyError, StaleWriteError,
 } from "@/api";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { APP_LOGO } from "@/shared/logo";
 import { APP_NAME, APP_SLUG, APP_VERSION } from "@/shared/brand";
 import { DEMO_MODE } from "@/shared/demo";
-import type { User, COC, Sample, TestR, Result, AuditLog, Notification, Conflict, AnalyticalMethod, Param, MethodParam } from "@/shared/types";
+import type { User, COC, Sample, TestR, Result, AuditLog, Notification, Conflict, ExceedanceReview, AnalyticalMethod, Param, MethodParam } from "@/shared/types";
 import { cx } from "@/shared/theme";
 import { Tc, useCtx, SunI, MnI, BellI, MegaI, useConfirmDelete, ConfirmDeleteDialog, type Ctx } from "@/shared/ui";
 import { SEED_METHODS, SEED_METHOD_PARAMS, TEST_TYPES, SU, SC, SS, STT, SRR, SAU, SN } from "@/shared/seed";
-import { checkR, gid, now, loadLS, saveLS, LS_VERSION, exceedanceSummary, exceedanceLine, type PersistedData } from "@/shared/helpers";
+import { checkR, gid, now, loadLS, saveLS, LS_VERSION, exceedanceSummary, exceedanceLine, activeUsersWithRole, type PersistedData } from "@/shared/helpers";
 import { LoginPg } from "@/pages/LoginPg";
 import { RecoveryPg } from "@/pages/RecoveryPg";
 import { DashboardPg } from "@/pages/DashboardPg";
@@ -90,6 +91,8 @@ export default function App(){
   // cache): it's a low-volume admin workflow surface, always rehydrated
   // from the cloud on mount, so it starts empty offline.
   const[conflicts,setConflicts]=useState<Conflict[]>([]);
+  // Phase 3.7 — exceedance reviews. Supabase-only like conflicts.
+  const[reviews,setReviews]=useState<ExceedanceReview[]>([]);
   // Auto-save to localStorage — debounced 300ms
   useEffect(()=>{
     const timer=setTimeout(()=>saveLS({users,cocs,samples,tests,results,audit,notifs,methods,methodParams,dark}),300);
@@ -142,13 +145,14 @@ export default function App(){
       if(tRes.status==="fulfilled")setTests(tRes.value);
       if(rRes.status==="fulfilled")setResults(rRes.value);
       // Second pass — non-critical tables.
-      const[aRes,nRes,cfRes]=await Promise.allSettled([
-        listAuditLogs(),listNotifications(),listConflicts(),
+      const[aRes,nRes,cfRes,rvRes]=await Promise.allSettled([
+        listAuditLogs(),listNotifications(),listConflicts(),listReviews(),
       ]);
       if(aRes.status==="fulfilled")setAudit(aRes.value);
       if(nRes.status==="fulfilled")setNotifs(nRes.value);
       if(cfRes.status==="fulfilled")setConflicts(cfRes.value);
-      const failed=[uRes,mRes,mpRes,cRes,sRes,tRes,rRes,aRes,nRes,cfRes].filter(r=>r.status==="rejected") as PromiseRejectedResult[];
+      if(rvRes.status==="fulfilled")setReviews(rvRes.value);
+      const failed=[uRes,mRes,mpRes,cRes,sRes,tRes,rRes,aRes,nRes,cfRes,rvRes].filter(r=>r.status==="rejected") as PromiseRejectedResult[];
       if(failed.length)console.error("[lims] partial Supabase hydration — some queries failed:",failed.map(f=>f.reason));
       const fmt=(r:PromiseSettledResult<unknown[]>)=>r.status==="fulfilled"?String(r.value.length):"ERR";
       console.info(`[lims] hydrated from Supabase: ${fmt(uRes)} users, ${fmt(mRes)} methods, ${fmt(mpRes)} params, ${fmt(cRes)} cocs, ${fmt(sRes)} samples, ${fmt(tRes)} tests, ${fmt(rRes)} results, ${fmt(aRes)} audit, ${fmt(nRes)} notifs, ${fmt(cfRes)} conflicts`);
@@ -288,6 +292,62 @@ export default function App(){
     const entry={id:gid(),type,title,message,recipientId,senderId:user?.id||"system",isRead:false,createdAt:now(),linkTo};
     setNotifs(p=>[entry,...p]);
     if(isSupabaseConfigured)insertNotification(entry).catch(err=>console.error("[lims] notification write failed:",err));
+  };
+  // Phase 3.7 — exceedance review. Exceeding results open one review per
+  // test and notify the reviewers (every active ADMIN + SUPER_ADMIN). A
+  // reviewer completes it once the values are confirmed or corrected:
+  // still exceeding → one notice to the SUPER_ADMIN(s); back in range →
+  // one notice to whoever entered the data. db/12_demo_data.sql writes
+  // these notifications in the same wording.
+  const openExceedanceReview=async(testId:string,flagged:string)=>{
+    if(!user)return;
+    if(reviews.some(r=>r.testId===testId&&r.status==="OPEN"))return; // already open; the review dialog shows live values
+    const rv:ExceedanceReview={id:gid(),testId,status:"OPEN",flaggedParams:flagged,openedBy:user.id,openedAt:now()};
+    if(isSupabaseConfigured){
+      try{await insertReview(rv);}
+      catch(err){
+        // 23505: another session opened one for this test a moment ago.
+        if((err as {code?:string})?.code==="23505"){listReviews().then(setReviews).catch(()=>{});return;}
+        console.error("[lims] opening exceedance review failed:",err);
+        notify("Results saved, but the exceedance review could not be opened — refresh","err");return;
+      }
+    }
+    setReviews(p=>[...p,rv]);
+    log("INSERT","exceedance_review",rv.id,"",flagged);
+    const tst=tests.find(x=>x.id===testId);const smp=samples.find(x=>x.id===tst?.sampleId);
+    for(const r of activeUsersWithRole(users,["ADMIN","SUPER_ADMIN"],user.id))
+      addNotif("exceedance",`Exceedance needs review: ${smp?.sampleId??"sample"} · ${tst?.testType??"test"}`,flagged,r.id,smp?`sample:${smp.id}`:"test");
+  };
+  const completeExceedanceReview=async(reviewId:string,note:string)=>{
+    if(!user)return;
+    const rv=reviews.find(r=>r.id===reviewId);if(!rv||rv.status!=="OPEN")return;
+    const tst=tests.find(x=>x.id===rv.testId);const smp=samples.find(x=>x.id===tst?.sampleId);
+    // The outcome is decided by the values as they stand now, after any
+    // corrections. Listed in the method's parameter order, like the entry notice.
+    const order=new Map(methodParams.filter(mp=>mp.methodId===tst?.methodId&&mp.methodVersion===tst?.methodVersionSnapshot).map(mp=>[mp.name,mp.sortOrder]));
+    const exc=exceedanceSummary(results.filter(r=>r.testId===rv.testId).sort((a,b)=>(order.get(a.paramName)??1e9)-(order.get(b.paramName)??1e9)));
+    const outcome=exc?"STILL_EXCEEDS" as const:"BACK_IN_RANGE" as const;
+    const reviewedAt=now();const reviewNote=note.trim()||undefined;
+    if(isSupabaseConfigured){
+      try{
+        if(!(await completeReview(reviewId,{outcome,reviewNote,reviewedBy:user.id,reviewedAt}))){
+          notify("Another reviewer already completed this review","err");
+          listReviews().then(setReviews).catch(()=>{});return;
+        }
+      }catch(err){console.error("[lims] completing review failed:",err);notify("Could not complete the review — try again","err");return;}
+    }
+    setReviews(p=>p.map(r=>r.id===reviewId?{...r,status:"CLOSED" as const,outcome,reviewNote,reviewedBy:user.id,reviewedAt}:r));
+    log("UPDATE","exceedance_review",reviewId,"OPEN",`CLOSED: ${outcome}${reviewNote?" | "+reviewNote:""}`);
+    const label=`${smp?.sampleId??"sample"} · ${tst?.testType??"test"}`;const link=smp?`sample:${smp.id}`:"test";
+    const by=`reviewed by ${user.firstName} ${user.lastName}${reviewNote?": "+reviewNote:""}`;
+    if(exc){
+      const supers=activeUsersWithRole(users,["SUPER_ADMIN"],user.id);
+      for(const sa of supers)addNotif("exceedance",`Exceedance confirmed: ${label}`,`${exc.text} — ${by}`,sa.id,link);
+      notify(`Review complete — still exceeds${supers.length?`, reported to ${supers.length} SUPER_ADMIN`:""}`);
+    }else{
+      if(rv.openedBy!==user.id)addNotif("completed",`Exceedance cleared: ${label}`,`Corrected values are back within guidelines — ${by}`,rv.openedBy,link);
+      notify("Review complete — values are back within guidelines");
+    }
   };
 
   /* ---- Data Export / Import ---- */
@@ -436,7 +496,7 @@ export default function App(){
       /></TabsContent>
 
       {/* Results — focused or grouped */}
-      <TabsContent className="lims-fadein" value="test"><TestPg cocs={cocs} samples={samples} tests={tests} results={results} users={users} currentUser={user} methods={methods} methodParams={methodParams} notify={notify}
+      <TabsContent className="lims-fadein" value="test"><TestPg cocs={cocs} samples={samples} tests={tests} results={results} reviews={reviews} onCompleteReview={completeExceedanceReview} users={users} currentUser={user} methods={methods} methodParams={methodParams} notify={notify}
         onInput={async(tid,rs,amtUsed)=>{
           // TODO(phase 3.1++): insertResults + updateTest are not atomic; even with
           // optimistic concurrency landed below, a transient failure between them
@@ -453,12 +513,9 @@ export default function App(){
           rs.forEach(r=>log("INSERT","result",r.id,"",r.paramName+" = "+r.value+" "+r.unit));
           if(amtUsed)log("UPDATE","test",tid,"","Amount used: "+amtUsed);
           notify(rs.length+" results recorded");
-          // Broadcast any guideline exceedances so the whole lab sees them.
+          // Exceedances go to the reviewers, not the whole lab (Phase 3.7).
           const exc=exceedanceSummary(rs);
-          if(exc){
-            const smp=samples.find(x=>x.id===cur?.sampleId);
-            addNotif("exceedance",`Exceedance: ${smp?.sampleId??"sample"} · ${cur?.testType??"test"}`,exc.text,null,smp?`sample:${smp.id}`:"test");
-          }
+          if(exc)await openExceedanceReview(tid,exc.text);
         }}
         onUpdate={async(rid,ov,nv,pn,uid,reason)=>{
           // First-amend semantics: original_value stays whatever the value was
@@ -471,11 +528,9 @@ export default function App(){
           const applyLocal=()=>{
             setResults(p=>p.map(r=>r.id===rid?{...r,value:nv,originalValue:r.originalValue||r.value,amendedAt,amendedBy:uid,amendmentReason:reason,recordVersion:(r.recordVersion??1)+1}:r));
             log("UPDATE","result",rid,pn+" = "+ov,pn+" = "+nv+" | Reason: "+reason);notify(pn+": "+ov+" -> "+nv);
-            if(existing&&checkR(pn,nv,existing)==="fail"&&checkR(pn,ov,existing)!=="fail"){
-              const tst=tests.find(x=>x.id===existing.testId);const smp=samples.find(x=>x.id===tst?.sampleId);
-              addNotif("exceedance",`Exceedance after amendment: ${smp?.sampleId??"sample"} · ${tst?.testType??"test"}`,
-                `${exceedanceLine({...existing,value:nv})} — amended from ${ov}`,null,smp?`sample:${smp.id}`:"test");
-            }
+            // An amendment that pushes a value over its guideline needs review too.
+            if(existing&&checkR(pn,nv,existing)==="fail"&&checkR(pn,ov,existing)!=="fail")
+              void openExceedanceReview(existing.testId,`${exceedanceLine({...existing,value:nv})} — amended from ${ov}`);
           };
           if(!isSupabaseConfigured){applyLocal();return;}
           try{

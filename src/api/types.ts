@@ -173,3 +173,20 @@ export interface Conflict {
   resolvedAt?: string;
   createdAt?: string;
 }
+
+// Phase 3.7 — exceedance review (db/11_exceedance_review.sql). One per
+// test with results over their guideline; a reviewer (ADMIN+) closes it.
+export type ReviewOutcome = 'STILL_EXCEEDS' | 'BACK_IN_RANGE';
+
+export interface ExceedanceReview {
+  id: string;
+  testId: string;
+  status: 'OPEN' | 'CLOSED';
+  flaggedParams: string;
+  openedBy: string;
+  openedAt: string;
+  outcome?: ReviewOutcome;
+  reviewNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+}

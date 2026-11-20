@@ -6,7 +6,7 @@
 // lab deployment.
 //
 // These accounts and this password are PUBLIC on purpose: anyone viewing
-// the demo can sign in with them. They must match db/11_demo_data.sql,
+// the demo can sign in with them. They must match db/12_demo_data.sql,
 // which restores their roles, passwords and the demo dataset every night.
 // Never reuse this password for a real account.
 export const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === "true";

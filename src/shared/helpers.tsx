@@ -29,13 +29,19 @@ export function getGL(param:string,result?:Result):string{
   for(const tt of Object.values(TEST_TYPES)){const p=tt.params.find(x=>x.name===param);if(p?.guideline!==undefined)return`${p.guidelineOp} ${p.guideline}`;}
   return"-";
 }
+/** The non-login system profile seeded by db/06 (owns the seeded methods). Never a notification recipient. */
+export const SYSTEM_USER_ID="u1";
+/** Active accounts holding one of `roles`, minus the system profile and `exceptId` (usually yourself). */
+export function activeUsersWithRole(users:User[],roles:User["role"][],exceptId?:string):User[]{
+  return users.filter(u=>u.id!==SYSTEM_USER_ID&&u.id!==exceptId&&(u.accountStatus??"ACTIVE")==="ACTIVE"&&roles.includes(u.role));
+}
 /** One result as it reads in an exceedance notice, e.g. "Fe TM = 420 ppb (guideline <= 300)". */
 export function exceedanceLine(r:Result):string{
   return`${r.paramName} = ${r.value}${r.unit?" "+r.unit:""} (guideline ${getGL(r.paramName,r)})`;
 }
 /** The results that fail their guideline, summarised for an exceedance
  *  notification (first three, then "+N more"). null when nothing exceeds.
- *  db/11_demo_data.sql writes its notifications in this same format. */
+ *  db/12_demo_data.sql writes its notifications in this same format. */
 export function exceedanceSummary(rs:Result[]):{count:number;text:string}|null{
   const bad=rs.filter(r=>checkR(r.paramName,r.value,r)==="fail");
   if(!bad.length)return null;

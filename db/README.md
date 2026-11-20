@@ -16,7 +16,8 @@ to the next number once the previous one finishes without errors.
 | 08 | `08_conflict_queue.sql` | When two people edit the same result and one loses the race, the change is parked here for an admin to sort out instead of being dropped. |
 | 09 | `09_realtime.sql` | Turns on live updates so the "in use" lock, the pending-approval list, and the conflict queue refresh across open browsers without a manual click. |
 | 10 | `10_harden_auth.sql` | Moves the "only approved accounts get in" and "nobody changes their own role" rules into the database, so they hold even against direct API calls. |
-| 11 | `11_demo_data.sql` | **Demo deployments only.** Synthetic lab history plus a nightly reset. Wipes operational data every time it runs — never run it on a real lab database. |
+| 11 | `11_exceedance_review.sql` | One review per test with results over guideline: reviewers (ADMIN + SUPER_ADMIN) confirm or correct, then the SUPER_ADMIN or the technician is told the outcome. |
+| 12 | `12_demo_data.sql` | **Demo deployments only.** Synthetic lab history plus a nightly reset. Wipes operational data every time it runs — never run it on a real lab database. |
 
 `maintenance/wipe_everything.sql` is not part of the sequence: it drops
 everything above and deletes all Auth accounts, for starting over.
@@ -42,7 +43,8 @@ Earlier files build the foundation each later file depends on:
 - 08 adds the `conflict_queue` table and references `users` (01) plus the `is_admin_or_super()` / `current_user_id()` helpers (02). Purely additive — safe to run on a live database without downtime.
 - 09 adds `test` / `users` (01) and `conflict_queue` (08) to the Realtime publication. Additive and idempotent; run it after 08 so the conflict table exists.
 - 10 replaces the 02 helpers and adds policies on every table, including `conflict_queue` (08) and `account_status` (07), so it runs last.
-- 11 snapshots the methods seeded by 06 and needs the demo Auth accounts to exist; see `../SETUP.md`.
+- 11 references `test` / `users` (01) and the helpers that 10 redefines.
+- 12 snapshots the methods seeded by 06, truncates every table up to 11, and needs the demo Auth accounts to exist; see `../SETUP.md`.
 
 If you skip 02 no real auth flow can succeed. If you skip 03, the admin
 invite flow in the app silently fails to create profile rows. If you
