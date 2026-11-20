@@ -9,8 +9,10 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { cx } from "@/shared/theme";
 import { useCtx, SunI, MnI } from "@/shared/ui";
 import { APP_LOGO } from "@/shared/logo";
+import { APP_NAME, APP_TAGLINE } from "@/shared/brand";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { sendPasswordReset, getResetCooldownRemaining, markResetSent } from "@/api";
+import { DEMO_MODE, DEMO_ACCOUNTS, DEMO_PASSWORD } from "@/shared/demo";
 
 export function LoginPg({notice,onClearNotice}:{notice?:string;onClearNotice?:()=>void}){
   const{dark,toggle}=useCtx();const t=cx(dark);const[e,sE]=useState("");const[p,sP]=useState("");const[err,sErr]=useState("");const[busy,sBusy]=useState(false);
@@ -58,15 +60,23 @@ export function LoginPg({notice,onClearNotice}:{notice?:string;onClearNotice?:()
   };
   const closeForgot=()=>{if(forgotBusy)return;setForgotOpen(false);setForgotMsg(null);setForgotEmail("");};
   return(<>
-    <div className={`min-h-screen flex items-center justify-center p-4 ${t.pg}`}><Card className={`w-full max-w-sm ${t.lc}`}><CardHeader className="text-center pb-2"><div className="flex justify-end -mt-2 -mr-2"><button onClick={toggle} className={`p-2 rounded-lg ${dark?"hover:bg-[#1e2836] text-gray-400":"hover:bg-gray-100 text-gray-500"}`}>{dark?<SunI/>:<MnI/>}</button></div><img src={APP_LOGO} alt="LIMS" className="h-20 w-auto mx-auto mb-3"/><CardDescription className={`text-xs ${t.sub}`}>Laboratory Information Management System</CardDescription></CardHeader>
+    <div className={`min-h-screen flex items-center justify-center p-4 ${t.pg}`}><Card className={`w-full max-w-sm ${t.lc}`}><CardHeader className="text-center pb-2"><div className="flex justify-end -mt-2 -mr-2"><button onClick={toggle} className={`p-2 rounded-lg ${dark?"hover:bg-[#1e2836] text-gray-400":"hover:bg-gray-100 text-gray-500"}`}>{dark?<SunI/>:<MnI/>}</button></div><img src={APP_LOGO} alt="" className="h-20 w-auto mx-auto mb-3"/><div className="text-lg font-semibold">{APP_NAME}</div><CardDescription className={`text-xs ${t.sub}`}>{APP_TAGLINE}</CardDescription></CardHeader>
     <CardContent className="space-y-4 pt-2">
       {err&&<Alert className={dark?"border-red-800 bg-red-950":"border-red-200 bg-red-50"}><AlertDescription className={`text-xs ${dark?"text-red-300":"text-red-600"}`}>{err}</AlertDescription></Alert>}
       {!err&&notice&&<Alert className={dark?"border-amber-800 bg-amber-950/40":"border-amber-200 bg-amber-50"}><AlertDescription className={`text-xs ${dark?"text-amber-300":"text-amber-700"}`}>{notice}</AlertDescription></Alert>}
-      <div className="space-y-1.5"><Label className={`text-xs ${t.sub}`}>Email</Label><Input className={`text-sm h-9 ${t.inp}`} placeholder="admin@lims.com" value={e} onChange={x=>{sE(x.target.value);sErr("")}} disabled={busy}/></div>
-      <div className="space-y-1.5"><Label className={`text-xs ${t.sub}`}>Password</Label><Input className={`text-sm h-9 ${t.inp}`} type="password" placeholder="admin123" value={p} onChange={x=>{sP(x.target.value);sErr("")}} onKeyDown={x=>x.key==="Enter"&&!busy&&go()} disabled={busy}/></div>
+      <div className="space-y-1.5"><Label className={`text-xs ${t.sub}`}>Email</Label><Input className={`text-sm h-9 ${t.inp}`} placeholder="you@example.com" value={e} onChange={x=>{sE(x.target.value);sErr("")}} disabled={busy}/></div>
+      <div className="space-y-1.5"><Label className={`text-xs ${t.sub}`}>Password</Label><Input className={`text-sm h-9 ${t.inp}`} type="password" placeholder="••••••••" value={p} onChange={x=>{sP(x.target.value);sErr("")}} onKeyDown={x=>x.key==="Enter"&&!busy&&go()} disabled={busy}/></div>
       <Button className="w-full bg-teal-600 hover:bg-teal-700 text-white lims-btn-press h-10" onClick={go} disabled={busy}>{busy?"Signing in…":"Sign In"}</Button>
       <button type="button" onClick={()=>{setForgotEmail(e);setForgotOpen(true)}} className={`text-xs ${t.lnk} underline self-start`}>Forgot password?</button>
-      <Separator className={t.sp}/><div className={`text-xs space-y-0.5 ${t.mut}`}><div className={`font-medium mb-1 ${t.sub}`}>Demo:</div><div>admin@lims.com / admin123</div><div className="opacity-70">(other accounts created via admin invite)</div></div>
+      {DEMO_MODE&&<><Separator className={t.sp}/><div className={`text-xs space-y-1.5 ${t.mut}`}>
+        <div className={`font-medium ${t.sub}`}>Demo accounts — click to fill</div>
+        {DEMO_ACCOUNTS.map(a=><button key={a.email} type="button" disabled={busy} onClick={()=>{sE(a.email);sP(DEMO_PASSWORD);sErr("");}} className={`w-full text-left px-2 py-1.5 rounded border transition ${dark?"border-[#2a3346] hover:bg-[#1e2836]":"border-gray-200 hover:bg-gray-50"}`}>
+          <div className={`font-medium ${t.sub}`}>{a.label} <span className="opacity-60">({a.role})</span></div>
+          <div className="font-mono">{a.email}</div>
+        </button>)}
+        <div>Password: <span className="font-mono">{DEMO_PASSWORD}</span></div>
+        <div className="opacity-70">Synthetic data only. The demo resets every night.</div>
+      </div></>}
     </CardContent></Card></div>
     <Dialog open={forgotOpen} onOpenChange={o=>{if(!o)closeForgot()}}>
       <DialogContent className={`max-w-sm ${cx(dark).dlg}`}>

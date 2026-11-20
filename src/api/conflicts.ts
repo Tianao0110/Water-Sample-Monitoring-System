@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase';
+import { fetchAllPages } from './paginate';
 import type { Conflict, ConflictResolution } from './types';
 
 // Phase 3.3 — conflict resolution queue. Backs db/08_conflict_queue.sql.
@@ -80,12 +81,15 @@ function toRow(c: Conflict): Omit<ConflictRow, 'created_at'> & { created_at?: st
 // get only the conflicts they filed. Newest first so the review tab
 // shows the freshest conflicts on top.
 export async function listConflicts(): Promise<Conflict[]> {
-  const { data, error } = await supabase
-    .from('conflict_queue')
-    .select('*')
-    .order('attempted_at', { ascending: false });
-  if (error) throw error;
-  return (data as ConflictRow[] | null ?? []).map(fromRow);
+  const rows = await fetchAllPages<ConflictRow>((from, to) =>
+    supabase
+      .from('conflict_queue')
+      .select('*')
+      .order('attempted_at', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  return rows.map(fromRow);
 }
 
 // File a conflict. Called from the amend handler's StaleWriteError branch.

@@ -10,6 +10,7 @@ import type { User, COC, Sample, TestR, Result } from "@/shared/types";
 import { cx } from "@/shared/theme";
 import { useCtx } from "@/shared/ui";
 import { checkR, getGL, renderReportRows, now } from "@/shared/helpers";
+import { APP_NAME, APP_SLUG, APP_VERSION } from "@/shared/brand";
 
 function ReportTestBlock({test,results,sampleId,t,users}:{test:TestR;results:Result[];sampleId:string;t:any;users:User[]}) {
   const tr = results.filter(r=>r.testId===test.id);
@@ -117,7 +118,7 @@ export function ReportPg({cocs,samples,tests,results,users}:{cocs:COC[];samples:
   };
 
   const buildRows=()=>viewMode==="method"?{headers:buildMethodSheets()[0]?.headers||[],rows:buildMethodSheets().flatMap(s=>s.rows)}:buildSampleRows();
-  const fname=(ext:string)=>sel==="all"?`LIMS_Report_All_${now().slice(0,10)}.${ext}`:`LIMS_Report_${filteredCocs[0]?.cocNumber||"export"}.${ext}`;
+  const fname=(ext:string)=>sel==="all"?`${APP_SLUG}_Report_All_${now().slice(0,10)}.${ext}`:`${APP_SLUG}_Report_${filteredCocs[0]?.cocNumber||"export"}.${ext}`;
 
   // CSV export
   const doCSV=()=>{
@@ -271,7 +272,7 @@ export function ReportPg({cocs,samples,tests,results,users}:{cocs:COC[];samples:
 
       // Footer
       doc.setFontSize(7);doc.setTextColor(150);
-      doc.text(`Generated: ${now()} | LIMS v3.1`,14,doc.internal.pageSize.height-8);
+      doc.text(`Generated: ${now()} | ${APP_NAME} ${APP_VERSION}`,14,doc.internal.pageSize.height-8);
       doc.setTextColor(0);
     });
 

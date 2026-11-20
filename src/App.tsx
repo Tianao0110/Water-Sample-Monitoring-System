@@ -1,5 +1,5 @@
 /**
- * LIMS v3.1 — Laboratory Information Management System
+ * Water Sample Monitoring System v3.1 — a LIMS for water-quality labs
  * =====================================================
  * All TypeScript interfaces are aligned with db/01_schema.sql.
  * See src/db.ts for the migration adapter and field mapping guide.
@@ -31,11 +31,13 @@ import {
 } from "@/api";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { APP_LOGO } from "@/shared/logo";
+import { APP_NAME, APP_SLUG, APP_VERSION } from "@/shared/brand";
+import { DEMO_MODE } from "@/shared/demo";
 import type { User, COC, Sample, TestR, Result, AuditLog, Notification, Conflict, AnalyticalMethod, Param, MethodParam } from "@/shared/types";
 import { cx } from "@/shared/theme";
 import { Tc, useCtx, SunI, MnI, BellI, MegaI, useConfirmDelete, ConfirmDeleteDialog, type Ctx } from "@/shared/ui";
 import { SEED_METHODS, SEED_METHOD_PARAMS, TEST_TYPES, SU, SC, SS, STT, SRR, SAU, SN } from "@/shared/seed";
-import { checkR, gid, now, loadLS, saveLS, LS_VERSION, type PersistedData } from "@/shared/helpers";
+import { checkR, gid, now, loadLS, saveLS, LS_VERSION, exceedanceSummary, exceedanceLine, type PersistedData } from "@/shared/helpers";
 import { LoginPg } from "@/pages/LoginPg";
 import { RecoveryPg } from "@/pages/RecoveryPg";
 import { DashboardPg } from "@/pages/DashboardPg";
@@ -295,7 +297,7 @@ export default function App(){
     const blob=new Blob([json],{type:"application/json"});
     const url=URL.createObjectURL(blob);
     const a=document.createElement("a");
-    a.href=url;a.download=`LIMS_Backup_${now().replace(/[: ]/g,"_")}.json`;a.click();
+    a.href=url;a.download=`${APP_SLUG}_Backup_${now().replace(/[: ]/g,"_")}.json`;a.click();
     URL.revokeObjectURL(url);
     notify("Data exported successfully");
     if(user)log("EXPORT","system",gid(),"","Full data export by "+(user.firstName+" "+user.lastName));
@@ -368,8 +370,9 @@ export default function App(){
   return(
   <Tc.Provider value={ctxVal}>
   <div className={`min-h-screen transition-colors duration-300 ${t.pg}`}>
+    {DEMO_MODE&&<div className={`text-center text-xs py-1 px-4 ${dark?"bg-amber-950/60 text-amber-300":"bg-amber-50 text-amber-800"}`}>Demo environment · all data is synthetic and resets every night</div>}
     <nav className={`border-b sticky top-0 z-50 transition-colors lims-nav ${t.nav}`}><div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between">
-      <div className="flex items-center gap-2"><img src={APP_LOGO} alt="LIMS" className="h-8 w-auto"/><span className="font-semibold text-sm">LIMS</span><Badge variant="outline" className={`text-xs hidden sm:inline-flex ${dark?"border-[#2a3346] text-gray-500":"border-gray-300 text-gray-400"}`}>v3.1</Badge></div>
+      <div className="flex items-center gap-2"><img src={APP_LOGO} alt="" className="h-8 w-auto"/><span className="font-semibold text-sm">{APP_NAME}</span><Badge variant="outline" className={`text-xs hidden sm:inline-flex ${dark?"border-[#2a3346] text-gray-500":"border-gray-300 text-gray-400"}`}>v3.1</Badge></div>
       <div className="flex items-center gap-2 sm:gap-4">
         {/* Bell icon with notification dropdown */}
         <div className="relative" id="notif-panel">
@@ -377,7 +380,7 @@ export default function App(){
             <BellI/>
             {unreadCount>0&&<span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 flex items-center justify-center text-xs font-bold text-white bg-red-500 rounded-full px-1">{unreadCount>9?"9+":unreadCount}</span>}
           </button>
-          {bellOpen&&<NotifPanel notifs={bellNotifs} users={users} t={t} dark={dark} me={user} onRead={nid=>{markRead(nid);const n=myNotifs.find(x=>x.id===nid);if(n?.linkTo){setTab(n.linkTo);setBellOpen(false)}}} onMarkAll={markAllRead} onSend={()=>{setSendDlg(true);setBellOpen(false)}}/>}
+          {bellOpen&&<NotifPanel notifs={bellNotifs} users={users} t={t} dark={dark} me={user} onRead={nid=>{markRead(nid);const n=myNotifs.find(x=>x.id===nid);if(n?.linkTo){if(n.linkTo.startsWith("sample:"))goSample(n.linkTo.slice(7));else setTab(n.linkTo);setBellOpen(false)}}} onMarkAll={markAllRead} onSend={()=>{setSendDlg(true);setBellOpen(false)}}/>}
         </div>
         <button onClick={()=>setDark(d=>!d)} className={`p-2 rounded-lg transition ${dark?"hover:bg-[#1e2836] text-gray-400":"hover:bg-gray-100 text-gray-500"}`}>{dark?<SunI/>:<MnI/>}</button><Separator orientation="vertical" className={`h-6 ${t.sp}`}/><div className="text-right hidden sm:block"><div className="text-xs font-medium">{user.firstName} {user.lastName}</div><div className={`text-xs ${t.sub}`}>{user.role}</div></div><Button variant="ghost" size="sm" className={`text-xs ${t.sub}`} onClick={async()=>{await supabase.auth.signOut().catch(err=>console.error("[lims] signOut failed:",err));}}>Sign Out</Button></div>
     </div></nav>
@@ -450,6 +453,12 @@ export default function App(){
           rs.forEach(r=>log("INSERT","result",r.id,"",r.paramName+" = "+r.value+" "+r.unit));
           if(amtUsed)log("UPDATE","test",tid,"","Amount used: "+amtUsed);
           notify(rs.length+" results recorded");
+          // Broadcast any guideline exceedances so the whole lab sees them.
+          const exc=exceedanceSummary(rs);
+          if(exc){
+            const smp=samples.find(x=>x.id===cur?.sampleId);
+            addNotif("exceedance",`Exceedance: ${smp?.sampleId??"sample"} · ${cur?.testType??"test"}`,exc.text,null,smp?`sample:${smp.id}`:"test");
+          }
         }}
         onUpdate={async(rid,ov,nv,pn,uid,reason)=>{
           // First-amend semantics: original_value stays whatever the value was
@@ -462,6 +471,11 @@ export default function App(){
           const applyLocal=()=>{
             setResults(p=>p.map(r=>r.id===rid?{...r,value:nv,originalValue:r.originalValue||r.value,amendedAt,amendedBy:uid,amendmentReason:reason,recordVersion:(r.recordVersion??1)+1}:r));
             log("UPDATE","result",rid,pn+" = "+ov,pn+" = "+nv+" | Reason: "+reason);notify(pn+": "+ov+" -> "+nv);
+            if(existing&&checkR(pn,nv,existing)==="fail"&&checkR(pn,ov,existing)!=="fail"){
+              const tst=tests.find(x=>x.id===existing.testId);const smp=samples.find(x=>x.id===tst?.sampleId);
+              addNotif("exceedance",`Exceedance after amendment: ${smp?.sampleId??"sample"} · ${tst?.testType??"test"}`,
+                `${exceedanceLine({...existing,value:nv})} — amended from ${ov}`,null,smp?`sample:${smp.id}`:"test");
+            }
           };
           if(!isSupabaseConfigured){applyLocal();return;}
           try{
@@ -741,7 +755,7 @@ export default function App(){
         <span className={t.mut}>·</span>
         <span className={t.mut}>localStorage</span>
         <span className={t.mut}>·</span>
-        <span>LIMS v3.1</span>
+        <span>{APP_NAME} {APP_VERSION}</span>
       </div>
     </div>
     <div className="h-7"/>

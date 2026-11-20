@@ -11,10 +11,15 @@ to the next number once the previous one finishes without errors.
 | 03 | `03_invite_trigger.sql` | Auto-creates a `public.users` profile row whenever Supabase Auth registers a new account. |
 | 04 | `04_claim_lock.sql` | Server-side functions for "who's editing this test right now" — heartbeat, release, force release. |
 | 05 | `05_optimistic_concurrency.sql` | "Last write loses" protection + blocks any data writes to a FINAL (signed-off) COC. |
-| 06 | `06_seed_data.sql` | The starter dataset: one admin user, eight analytical methods, ~165 parameters. |
+| 06 | `06_seed_data.sql` | The starter dataset: a system profile that owns the methods, eight analytical methods, 152 parameters. |
 | 07 | `07_account_approval.sql` | New sign-ups start as "pending" and can't log in until an admin approves them — closes the open sign-up hole. |
 | 08 | `08_conflict_queue.sql` | When two people edit the same result and one loses the race, the change is parked here for an admin to sort out instead of being dropped. |
 | 09 | `09_realtime.sql` | Turns on live updates so the "in use" lock, the pending-approval list, and the conflict queue refresh across open browsers without a manual click. |
+| 10 | `10_harden_auth.sql` | Moves the "only approved accounts get in" and "nobody changes their own role" rules into the database, so they hold even against direct API calls. |
+| 11 | `11_demo_data.sql` | **Demo deployments only.** Synthetic lab history plus a nightly reset. Wipes operational data every time it runs — never run it on a real lab database. |
+
+`maintenance/wipe_everything.sql` is not part of the sequence: it drops
+everything above and deletes all Auth accounts, for starting over.
 
 ## Re-running
 
@@ -36,9 +41,10 @@ Earlier files build the foundation each later file depends on:
 - 07 alters `users` (created in 01) and replaces the sign-up trigger from 03. It backfills then drops the old `is_active` column, so on an **existing** database this is the only file you need to run for the pending-approval feature.
 - 08 adds the `conflict_queue` table and references `users` (01) plus the `is_admin_or_super()` / `current_user_id()` helpers (02). Purely additive — safe to run on a live database without downtime.
 - 09 adds `test` / `users` (01) and `conflict_queue` (08) to the Realtime publication. Additive and idempotent; run it after 08 so the conflict table exists.
+- 10 replaces the 02 helpers and adds policies on every table, including `conflict_queue` (08) and `account_status` (07), so it runs last.
+- 11 snapshots the methods seeded by 06 and needs the demo Auth accounts to exist; see `../SETUP.md`.
 
-If you skip 02 the rest still works for `admin@lims.com` (the seed
-user) but no real auth flow can succeed. If you skip 03, the admin
+If you skip 02 no real auth flow can succeed. If you skip 03, the admin
 invite flow in the app silently fails to create profile rows. If you
 skip 04 or 05, the app loads but result-entry and amendments error
 out when they try to call functions that don't exist.

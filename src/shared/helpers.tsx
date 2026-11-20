@@ -29,6 +29,19 @@ export function getGL(param:string,result?:Result):string{
   for(const tt of Object.values(TEST_TYPES)){const p=tt.params.find(x=>x.name===param);if(p?.guideline!==undefined)return`${p.guidelineOp} ${p.guideline}`;}
   return"-";
 }
+/** One result as it reads in an exceedance notice, e.g. "Fe TM = 420 ppb (guideline <= 300)". */
+export function exceedanceLine(r:Result):string{
+  return`${r.paramName} = ${r.value}${r.unit?" "+r.unit:""} (guideline ${getGL(r.paramName,r)})`;
+}
+/** The results that fail their guideline, summarised for an exceedance
+ *  notification (first three, then "+N more"). null when nothing exceeds.
+ *  db/11_demo_data.sql writes its notifications in this same format. */
+export function exceedanceSummary(rs:Result[]):{count:number;text:string}|null{
+  const bad=rs.filter(r=>checkR(r.paramName,r.value,r)==="fail");
+  if(!bad.length)return null;
+  const text=bad.slice(0,3).map(exceedanceLine).join("; ")+(bad.length>3?`; +${bad.length-3} more`:"");
+  return{count:bad.length,text};
+}
 /** Get current method params for a method name (latest non-archived version) */
 export function getCurrentParams(methods:AnalyticalMethod[],methodParams:MethodParam[],methodName:string):MethodParam[]{
   const m=methods.find(x=>x.name===methodName&&!x.isArchived);

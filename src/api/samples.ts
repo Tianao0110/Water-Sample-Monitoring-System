@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase';
+import { fetchAllPages } from './paginate';
 import type { Sample } from './types';
 
 interface SampleRow {
@@ -39,12 +40,15 @@ function toRow(s: Sample): SampleRow {
 }
 
 export async function listSamples(): Promise<Sample[]> {
-  const { data, error } = await supabase
-    .from('sample')
-    .select('*')
-    .order('coc_id', { ascending: true });
-  if (error) throw error;
-  return (data as SampleRow[] | null ?? []).map(fromRow);
+  const rows = await fetchAllPages<SampleRow>((from, to) =>
+    supabase
+      .from('sample')
+      .select('*')
+      .order('coc_id', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  return rows.map(fromRow);
 }
 
 // Bulk insert samples. Used by CocPg.onCreate and CocPg.onAddSamples.

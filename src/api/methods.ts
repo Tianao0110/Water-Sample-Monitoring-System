@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase';
+import { fetchAllPages } from './paginate';
 import type { AnalyticalMethod, MethodParam } from './types';
 
 interface MethodRow {
@@ -50,23 +51,29 @@ function paramFromRow(r: MethodParamRow): MethodParam {
 }
 
 export async function listMethods(): Promise<AnalyticalMethod[]> {
-  const { data, error } = await supabase
-    .from('analytical_method')
-    .select('*')
-    .order('created_at', { ascending: true });
-  if (error) throw error;
-  return (data as MethodRow[] | null ?? []).map(methodFromRow);
+  const rows = await fetchAllPages<MethodRow>((from, to) =>
+    supabase
+      .from('analytical_method')
+      .select('*')
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  return rows.map(methodFromRow);
 }
 
 export async function listMethodParams(): Promise<MethodParam[]> {
-  const { data, error } = await supabase
-    .from('method_parameter')
-    .select('*')
-    .order('method_id', { ascending: true })
-    .order('method_version', { ascending: true })
-    .order('sort_order', { ascending: true });
-  if (error) throw error;
-  return (data as MethodParamRow[] | null ?? []).map(paramFromRow);
+  const rows = await fetchAllPages<MethodParamRow>((from, to) =>
+    supabase
+      .from('method_parameter')
+      .select('*')
+      .order('method_id', { ascending: true })
+      .order('method_version', { ascending: true })
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  return rows.map(paramFromRow);
 }
 
 // Write side — translate camelCase back to snake_case row shape.

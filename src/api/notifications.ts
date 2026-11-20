@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase';
+import { fetchAllPages } from './paginate';
 import type { Notification, NotificationType } from './types';
 
 interface NotificationRow {
@@ -42,12 +43,15 @@ function toRow(n: Notification): Omit<NotificationRow, 'created_at'> & { created
 }
 
 export async function listNotifications(): Promise<Notification[]> {
-  const { data, error } = await supabase
-    .from('notification')
-    .select('*')
-    .order('created_at', { ascending: false });
-  if (error) throw error;
-  return (data as NotificationRow[] | null ?? []).map(fromRow);
+  const rows = await fetchAllPages<NotificationRow>((from, to) =>
+    supabase
+      .from('notification')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  return rows.map(fromRow);
 }
 
 // Fire-and-forget single notification insert. Used by App.tsx's

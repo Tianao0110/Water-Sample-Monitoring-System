@@ -1,4 +1,5 @@
 import { supabase, inviteSupabase } from '@/lib/supabase';
+import { fetchAllPages } from './paginate';
 import type { User, Role, AccountStatus } from './types';
 
 // PROFILE_COLUMNS deliberately excludes pwd_hash. With Phase 2.3 Supabase
@@ -37,12 +38,15 @@ function fromRow(r: UserRow): User {
 // leak plaintext credentials to any browser the anon key reaches. The
 // column will be dropped from the schema entirely in Phase 2.3.e.
 export async function listUsers(): Promise<User[]> {
-  const { data, error } = await supabase
-    .from('users')
-    .select(PROFILE_COLUMNS)
-    .order('created_at', { ascending: true });
-  if (error) throw error;
-  return (data as UserRow[] | null ?? []).map(fromRow);
+  const rows = await fetchAllPages<UserRow>((from, to) =>
+    supabase
+      .from('users')
+      .select(PROFILE_COLUMNS)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  return rows.map(fromRow);
 }
 
 // Look up the profile row for a freshly-authenticated session, keyed by

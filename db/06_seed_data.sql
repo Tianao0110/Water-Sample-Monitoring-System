@@ -5,41 +5,34 @@
 -- Idempotent: re-running does nothing if rows already exist.
 --
 -- Inserts:
---   3 demo users (matches App.tsx hardcoded credentials)
+--   1 system profile (u1) that owns the seeded methods
 --   8 analytical methods + 152 parameters
 --
 -- Notes:
---   - pwd_hash stores PLAIN passwords for the demo, since the current
---     "login" is a fake client-side check. This is replaced by real
---     Supabase Auth in Phase 2.3 — at which point pwd_hash becomes
---     unused and these accounts will be re-provisioned via auth.users.
---   - IDs follow the App.tsx convention (u1/u2/u3, m1..m8, mp1..mp152)
---     so localStorage data can interoperate during the migration.
+--   - IDs follow the App.tsx convention (u1, m1..m8, mp1..mp152) so
+--     the localStorage fallback data lines up with the cloud rows.
+--   - No login account is created here. Sign-in accounts are Supabase
+--     Auth users (Dashboard → Authentication → Add user); the
+--     on_auth_user_created trigger mirrors each one into public.users.
 -- ============================================================
 
 BEGIN;
 
 -- ---------- USERS ----------
--- Single default demo account: admin@lims.com (SUPER_ADMIN).
--- All other accounts are intended to be provisioned via the in-app
--- admin invite flow once Phase 2.3 (Supabase Auth) is live — the
--- earlier 3-account demo seed (lab/manager) was dropped because
--- publishing those credentials in README invited anyone reading
--- the repo to log in as STAFF/ADMIN.
+-- u1 is a system profile, not a login. analytical_method.created_by
+-- needs a users row to point at, and the methods below are "created by
+-- the system" rather than by any real person.
 --
--- pwd_hash is left as an empty string here — once Phase 2.3 is in
--- place, public.users.pwd_hash is no longer consulted at login
--- (Supabase auth.users owns passwords) and the column is slated
--- for removal in Phase 2.3.e cleanup. The ON CONFLICT (email)
--- preserves whatever this row looks like if a fresh trigger run
--- ever tries to re-create it from a new auth.users insert.
--- target-less ON CONFLICT DO NOTHING catches BOTH a PK clash on id='u1'
--- AND a UNIQUE clash on email='admin@lims.com'. The trigger may already
--- have inserted a row with a different id (a UUID minted by Supabase
--- Auth) but the same email, and we want the seed to no-op in that case
--- instead of failing on the unique(email) constraint.
-INSERT INTO users (id, email, first_name, last_name, pwd_hash, role, is_active, created_at) VALUES
-  ('u1', 'admin@lims.com', 'Sarah', 'Chen', '', 'SUPER_ADMIN', TRUE, '2026-03-01 00:00:00')
+-- It can never be signed into: there is no auth.users row for it, and
+-- a sign-up attempt with this email fails, because the
+-- on_auth_user_created trigger's INSERT would violate unique(email).
+--
+-- Only columns present in every schema generation are listed (pwd_hash
+-- was dropped in 2.3.e, is_active is replaced by account_status in 07),
+-- so this file runs on a fresh install and re-runs on an upgraded one.
+-- Target-less ON CONFLICT DO NOTHING no-ops on a PK or email clash.
+INSERT INTO users (id, email, first_name, last_name, role, created_at) VALUES
+  ('u1', 'system@lims.local', 'LIMS', 'System', 'SUPER_ADMIN', '2026-03-01 00:00:00')
 ON CONFLICT DO NOTHING;
 
 -- ---------- ANALYTICAL METHODS ----------
@@ -236,7 +229,7 @@ COMMIT;
 -- SELECT 'users' AS table_name, COUNT(*) FROM users
 -- UNION ALL SELECT 'analytical_method', COUNT(*) FROM analytical_method
 -- UNION ALL SELECT 'method_parameter', COUNT(*) FROM method_parameter;
--- Expected: 3, 8, 152
+-- Expected: 1, 8, 152
 
 -- ============================================================
 -- Phase 2.2f.B2 schema migrations (idempotent — safe to re-run).

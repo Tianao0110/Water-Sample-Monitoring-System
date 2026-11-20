@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase';
+import { fetchAllPages } from './paginate';
 import type { TestR, TestStatus } from './types';
 import { StaleWriteError, FinalizedCocError, isFinalizedCocError } from './errors';
 
@@ -83,12 +84,15 @@ function toRow(
 }
 
 export async function listTests(): Promise<TestR[]> {
-  const { data, error } = await supabase
-    .from('test')
-    .select('*')
-    .order('created_at', { ascending: true });
-  if (error) throw error;
-  return (data as TestRow[] | null ?? []).map(fromRow);
+  const rows = await fetchAllPages<TestRow>((from, to) =>
+    supabase
+      .from('test')
+      .select('*')
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  return rows.map(fromRow);
 }
 
 // Bulk insert tests. Used by CocPg.onCreate, CocPg.onAddSamples, the

@@ -3,9 +3,46 @@
 Phase-by-phase summary of what each delivery added. Chronological order
 within v3.x; newer phases appear at the top.
 
-Everything in scope (Phase 0 → 3.5) is shipped. For work **designed but
+Everything in scope (Phase 0 → 3.6) is shipped. For work **designed but
 out of scope** (Phase 4.0 Archive, Phase 5.0 Production hardening), see
 `ROADMAP.md`.
+
+---
+
+## Phase 3.6 — Security hardening + public demo
+
+- **Privilege escalation closed (`db/10_harden_auth.sql`).** The
+  PENDING/SUSPENDED gate and "can't change your own role" lived only in
+  the UI. Any signed-up account (approved or not) could call the REST API
+  directly and set its own `role = 'SUPER_ADMIN', account_status =
+  'ACTIVE'`. Now enforced in Postgres: identity helpers resolve only
+  ACTIVE accounts, RESTRICTIVE policies gate every table, a trigger
+  guards role / status / email changes, and audit rows can only be
+  written under your own user id. Verified against simulated pending,
+  STAFF, ADMIN and SUPER_ADMIN sessions.
+- **Lists no longer truncate at 1000 rows.** PostgREST silently caps a
+  response at the project's Max rows (default 1000). Every `list*` call
+  now pages through `.range()` (`src/api/paginate.ts`) with a unique
+  `id` tie-break.
+- **Fresh install fixed.** `db/06` inserted into `pwd_hash`, a column
+  `db/01` no longer has, so a fresh install failed at 06. The seed user
+  is now a system profile that owns the methods and cannot sign in.
+- **Public demo (`db/11_demo_data.sql`, `VITE_DEMO_MODE`).** Deterministic
+  synthetic history (~20 COCs, ~1,700 results, exceedances, amendments,
+  FINAL COCs, an open conflict) with dates relative to today, rebuilt
+  nightly by pg_cron along with the demo accounts. Login screen shows
+  click-to-fill demo accounts; the app shows a synthetic-data banner.
+- **Renamed to Water Sample Monitoring System.** The remaining
+  institution name ("ARIS" / its department tagline) is gone from the
+  title, nav, login, export filenames (`WSMS_…`) and PDF footer; the
+  name lives in `src/shared/brand.ts`.
+- **Exceedance notifications.** The manual promised them but nothing
+  sent them. Submitting results with values over their guideline, or an
+  amendment that pushes a value over it, now broadcasts an `exceedance`
+  notification listing the offending parameters; clicking it opens that
+  sample. The demo dataset writes its notifications in the same format.
+- `db/maintenance/wipe_everything.sql` for rebuilding a project from
+  scratch.
 
 ---
 

@@ -7,6 +7,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { cx } from "@/shared/theme";
 import { useCtx, SunI, MnI } from "@/shared/ui";
 import { APP_LOGO } from "@/shared/logo";
+import { APP_NAME } from "@/shared/brand";
 import { supabase } from "@/lib/supabase";
 
 export function RecoveryPg({onDone}:{onDone:()=>void}){
@@ -26,7 +27,7 @@ export function RecoveryPg({onDone}:{onDone:()=>void}){
     <Card className={`w-full max-w-sm ${t.lc}`}>
       <CardHeader className="text-center pb-2">
         <div className="flex justify-end -mt-2 -mr-2"><button onClick={toggle} className={`p-2 rounded-lg ${dark?"hover:bg-[#1e2836] text-gray-400":"hover:bg-gray-100 text-gray-500"}`}>{dark?<SunI/>:<MnI/>}</button></div>
-        <img src={APP_LOGO} alt="LIMS" className="h-20 w-auto mx-auto mb-3"/>
+        <img src={APP_LOGO} alt={APP_NAME} className="h-20 w-auto mx-auto mb-3"/>
         <CardDescription className={`text-xs ${t.sub}`}>Set a new password</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4 pt-2">

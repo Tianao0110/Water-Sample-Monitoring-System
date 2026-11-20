@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase';
+import { fetchAllPages } from './paginate';
 import type { Result } from './types';
 import {
   StaleWriteError,
@@ -64,12 +65,15 @@ function toRow(
 }
 
 export async function listResults(): Promise<Result[]> {
-  const { data, error } = await supabase
-    .from('result')
-    .select('*')
-    .order('created_at', { ascending: true });
-  if (error) throw error;
-  return (data as ResultRow[] | null ?? []).map(fromRow);
+  const rows = await fetchAllPages<ResultRow>((from, to) =>
+    supabase
+      .from('result')
+      .select('*')
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  return rows.map(fromRow);
 }
 
 // Fetch a single fresh result row by id. Phase 3.3 uses this after a

@@ -1,6 +1,6 @@
-# LIMS — User Manual
+# Water Sample Monitoring System — User Manual
 
-Laboratory Information Management System for water-quality analysis.
+A Laboratory Information Management System (LIMS) for water-quality analysis.
 For project-level navigation: `CHANGELOG.md` (shipped phases),
 `ROADMAP.md` (planned + out-of-scope), `SETUP.md` (install steps),
 `DATA_INTEGRITY.md` (compliance + design rationale), `db/README.md`
@@ -44,15 +44,22 @@ LIMS is an information management system for water quality analysis laboratories
 
 ## Login & Accounts
 
-### Default Demo Account
+### Accounts
 
-| Email | Password | Role |
-|-------|----------|------|
-| admin@lims.com | admin123 | SUPER_ADMIN |
+Login is backed by Supabase Auth. A fresh install has no login accounts: the first one is created in the Supabase Dashboard and promoted to SUPER_ADMIN with one SQL statement (see `SETUP.md`). Everyone else is added through the in-app **Users → + Invite** flow (admin-only).
 
-This is the only out-of-the-box account. From v2.3 onward, login is backed by Supabase Auth, and additional users (ADMIN / STAFF) are created via the in-app **Users → + Invite** flow (admin-only). The previous `lab@lims.com` and `manager@lims.com` demo accounts were removed because publishing their credentials in this README invited anyone reading the repo to log in as STAFF / ADMIN.
+### Public demo
 
-> **New sign-ups require approval.** The invite flow uses Supabase's anon `auth.signUp` endpoint, so the project needs "Allow new users to sign up" turned ON in the Supabase Dashboard — which means anyone with the deployed URL could open DevTools and self-register. That is now contained: **every new sign-up starts as a *pending* account that cannot log in until a SUPER_ADMIN approves it** on the **Pending Reviews** tab. A rogue sign-up just lands in that queue (and the sign-up path can only ever create a STAFF account — it cannot grant itself admin), where one click rejects it. For a hardened production deployment you would still move the invite path to a Supabase Edge Function using the service-role key and turn sign-up OFF entirely.
+A demo deployment (`VITE_DEMO_MODE=true` + `db/11_demo_data.sql`) shows two click-to-fill accounts on the login screen:
+
+| Email | Role |
+|-------|------|
+| demo.admin@example.com | ADMIN (Lab Manager) |
+| demo.staff@example.com | STAFF (Lab Technician) |
+
+The shared password is shown on the login screen. All demo data is synthetic, and a nightly job restores the dataset, the demo accounts' roles and password, and removes any accounts visitors created.
+
+> **New sign-ups require approval.** The invite flow uses Supabase's anon `auth.signUp` endpoint, so the project needs "Allow new users to sign up" turned ON in the Supabase Dashboard — which means anyone with the deployed URL could open DevTools and self-register. That is now contained: **every new sign-up starts as a *pending* account that cannot log in until a SUPER_ADMIN approves it** on the **Pending Reviews** tab. A rogue sign-up just lands in that queue (and the sign-up path can only ever create a STAFF account — it cannot grant itself admin), where one click rejects it. This is enforced in the database, not just the UI (`db/10_harden_auth.sql`): a pending account's session can read nothing but its own profile, and no account can change its own role or status, even by calling the API directly. For a hardened production deployment you would still move the invite path to a Supabase Edge Function using the service-role key and turn sign-up OFF entirely.
 
 ### How to Log In
 
@@ -403,8 +410,8 @@ Each row shows: timestamp, user name, action type (INSERT / UPDATE / DELETE), ta
 
 | Type | Triggered By |
 |------|--------------|
-| Exceedance | A result exceeds its guideline value |
-| Completed | Test results are entered or a new COC is created |
+| Exceedance | Submitted results include values over their guideline, or an amendment pushes a value over it. Sent to everyone; clicking it opens that sample. |
+| Completed | A completed test is voided and re-created |
 | Announcement | Manually sent by ADMIN or SUPER_ADMIN |
 | Role change | A user's role has been modified |
 | Framework | An analytical method has been updated |

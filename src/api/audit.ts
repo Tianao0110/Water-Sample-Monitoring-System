@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase';
+import { fetchAllPages } from './paginate';
 import type { AuditLog } from './types';
 
 interface AuditRow {
@@ -39,12 +40,15 @@ function toRow(a: AuditLog): Omit<AuditRow, 'created_at'> & { created_at?: strin
 }
 
 export async function listAuditLogs(): Promise<AuditLog[]> {
-  const { data, error } = await supabase
-    .from('audit_log')
-    .select('*')
-    .order('created_at', { ascending: true });
-  if (error) throw error;
-  return (data as AuditRow[] | null ?? []).map(fromRow);
+  const rows = await fetchAllPages<AuditRow>((from, to) =>
+    supabase
+      .from('audit_log')
+      .select('*')
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  return rows.map(fromRow);
 }
 
 // Append a single audit entry. Append-only; never updated, never deleted.

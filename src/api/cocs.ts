@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase';
+import { fetchAllPages } from './paginate';
 import type { COC, CocStatus } from './types';
 
 interface CocRow {
@@ -45,12 +46,15 @@ function toRow(c: COC): CocRow {
 }
 
 export async function listCocs(): Promise<COC[]> {
-  const { data, error } = await supabase
-    .from('coc')
-    .select('*')
-    .order('created_at', { ascending: true });
-  if (error) throw error;
-  return (data as CocRow[] | null ?? []).map(fromRow);
+  const rows = await fetchAllPages<CocRow>((from, to) =>
+    supabase
+      .from('coc')
+      .select('*')
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  return rows.map(fromRow);
 }
 
 export async function createCoc(c: COC): Promise<void> {
