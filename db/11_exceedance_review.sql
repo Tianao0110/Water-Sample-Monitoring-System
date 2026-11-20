@@ -1,8 +1,8 @@
 -- ============================================================
 -- Phase 3.7 — Exceedance review
 --
--- A result over its guideline is not broadcast to the whole lab any
--- more. Instead it opens a review on that test:
+-- A result over its guideline opens a review on that test, and only the
+-- reviewers are notified:
 --
 --   1. Results with exceedances are submitted (or an amendment pushes a
 --      value over its guideline) → the client opens a review and

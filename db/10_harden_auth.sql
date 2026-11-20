@@ -1,23 +1,23 @@
 -- ============================================================
--- Phase 3.6 — Close the self-promotion hole
+-- Phase 3.6 — Account status and role changes enforced in Postgres
 --
--- Before this file, the database trusted the browser for two rules it
--- should enforce itself:
+-- Two rules must hold even for a client that calls the REST API directly
+-- instead of going through the UI:
 --
---   1. "Only ACTIVE accounts may use the app." The PENDING / SUSPENDED
---      gate lived only in App.tsx (resolveProfile). Supabase Auth knows
---      nothing about account_status, so a PENDING self-signup still got
---      a real session token and could call the REST API directly.
+--   1. "Only ACTIVE accounts may use the app." Supabase Auth knows
+--      nothing about account_status, so a PENDING self-signup still gets
+--      a real session token. App.tsx (resolveProfile) signs it out, but
+--      only the database can stop it from calling the API.
 --
---   2. "You cannot change your own role." users_update allows a user to
---      UPDATE their own row, and nothing stopped that UPDATE from
---      touching `role` or `account_status`.
+--   2. "You cannot change your own role." users_update lets a user
+--      UPDATE their own row, so without a column guard that UPDATE could
+--      set `role` or `account_status`.
 --
--- Together: anyone with the public URL could sign up, then from DevTools
+-- Without both, anyone with the public URL could sign up and then run
 --   supabase.from('users').update({ role: 'SUPER_ADMIN',
 --                                   account_status: 'ACTIVE' })
 --          .eq('email', '<their email>')
--- and become SUPER_ADMIN without anyone approving them.
+-- to become SUPER_ADMIN without anyone approving them.
 --
 -- Fixes, all enforced in Postgres:
 --   a. current_user_id() / current_user_role() resolve only ACTIVE

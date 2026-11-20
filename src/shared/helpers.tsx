@@ -29,7 +29,7 @@ export function getGL(param:string,result?:Result):string{
   for(const tt of Object.values(TEST_TYPES)){const p=tt.params.find(x=>x.name===param);if(p?.guideline!==undefined)return`${p.guidelineOp} ${p.guideline}`;}
   return"-";
 }
-/** The non-login system profile seeded by db/06 (owns the seeded methods). Never a notification recipient. */
+/** The non-login system profile seeded by db/06 (owns the seeded methods). Excluded by activeUsersWithRole. */
 export const SYSTEM_USER_ID="u1";
 /** Active accounts holding one of `roles`, minus the system profile and `exceptId` (usually yourself). */
 export function activeUsersWithRole(users:User[],roles:User["role"][],exceptId?:string):User[]{

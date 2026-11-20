@@ -513,7 +513,7 @@ export default function App(){
           rs.forEach(r=>log("INSERT","result",r.id,"",r.paramName+" = "+r.value+" "+r.unit));
           if(amtUsed)log("UPDATE","test",tid,"","Amount used: "+amtUsed);
           notify(rs.length+" results recorded");
-          // Exceedances go to the reviewers, not the whole lab (Phase 3.7).
+          // Exceedances open a review and notify the reviewers (Phase 3.7).
           const exc=exceedanceSummary(rs);
           if(exc)await openExceedanceReview(tid,exc.text);
         }}

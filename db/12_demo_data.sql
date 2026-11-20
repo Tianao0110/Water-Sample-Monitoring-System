@@ -1,10 +1,10 @@
 -- ============================================================
--- Public demo dataset + nightly reset   (OPTIONAL — demo deployments only)
+-- Public demo dataset + nightly reset (demo deployments only)
 --
--- Do NOT run this on a real lab database: demo.reset_demo_data()
--- TRUNCATES every operational table (COCs, samples, tests, results,
--- audit log, notifications, conflicts) and restores the methods to the
--- db/06 seed before generating synthetic data.
+-- demo.reset_demo_data() truncates every operational table (COCs,
+-- samples, tests, results, reviews, audit log, notifications, conflicts)
+-- and restores the methods to the db/06 seed before generating
+-- synthetic data.
 --
 -- What it sets up:
 --   * schema `demo` (not exposed through the Supabase REST API) holding
@@ -26,8 +26,8 @@
 --        UPDATE public.users SET role = 'SUPER_ADMIN', account_status = 'ACTIVE',
 --               first_name = '<first>', last_name = '<last>'
 --        WHERE email = '<your email>';
---      The reset keeps every SUPER_ADMIN and deletes all other non-demo
---      accounts, so promote yourself first.
+--      The reset keeps every SUPER_ADMIN and the demo people, and
+--      deletes every other account.
 --
 -- Run after 01–11. Re-running is safe: it re-creates the function, re-
 -- schedules the job, and resets the data.
@@ -311,7 +311,7 @@ BEGIN
     v_date := v_now::date - v_age;
     v_created := date_trunc('minute', LEAST(v_date + INTERVAL '14 hours' + random() * INTERVAL '8 hours', v_latest));
 
-    -- Pick the index first: random() inside WHERE would be re-evaluated per row.
+    -- One random index per COC; random() inside WHERE is evaluated per row.
     v_seq := 1 + floor(random() * v_n_proj)::int;
     SELECT * INTO pr FROM demo.projects WHERE ord = v_seq;
 

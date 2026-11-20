@@ -1,5 +1,5 @@
 -- ============================================================
--- DANGER — wipes the ENTIRE LIMS backend in this Supabase project.
+-- Wipes the LIMS backend in this Supabase project.
 --
 -- What it removes (cannot be undone):
 --   * every table, view and function this project created in the
@@ -13,8 +13,7 @@
 -- settings (sign-up / confirm-email switches, Site URL), extensions,
 -- and Supabase's own schemas (auth, storage, realtime, …).
 --
--- Use it to rebuild from a clean slate, then run db/01 → db/11 in
--- order. Take a backup first if anything in the database matters.
+-- Rebuild afterwards by running db/01 → db/12 in order.
 --
 -- Run in: Supabase Dashboard → SQL Editor (runs as `postgres`).
 -- ============================================================

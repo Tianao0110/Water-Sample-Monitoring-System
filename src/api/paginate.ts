@@ -1,17 +1,13 @@
 import type { PostgrestError } from '@supabase/supabase-js';
 
 // PostgREST caps every response at the project's "Max rows" setting
-// (Supabase default: 1000) and returns the first N rows WITHOUT an error.
-// A plain `.select('*')` therefore silently drops everything past row
-// 1000 — on a lab with a few dozen ICP tests (62 parameters each) the
-// result table crosses that within weeks, and results would quietly
-// vanish from the UI.
+// (Supabase default: 1000) and returns the first N rows without an error.
+// fetchAllPages reads a table in PAGE_SIZE windows with `.range()` until
+// a short page comes back.
 //
-// fetchAllPages walks the table in PAGE_SIZE windows with `.range()`
-// until a short page comes back. PAGE_SIZE must not exceed the
-// project's Max rows setting, or a capped page would look like the last
-// page. Callers must order by a unique key (append `.order('id')`) so
-// rows can't shift between pages.
+// Requires: PAGE_SIZE <= the project's Max rows setting, and callers
+// order by a unique key (`.order('id')`) so rows keep their position
+// between pages.
 export const PAGE_SIZE = 1000;
 
 type Page<T> = PromiseLike<{ data: T[] | null; error: PostgrestError | null }>;
