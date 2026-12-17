@@ -7,7 +7,7 @@ For shipped work, see `CHANGELOG.md`.
 
 ## In scope — all shipped
 
-Phase 0 → 3.5 are delivered; see `CHANGELOG.md`. Nothing remains in the
+Phase 0 → 3.6 are delivered; see `CHANGELOG.md`. Nothing remains in the
 in-scope backlog.
 
 ---
@@ -213,6 +213,12 @@ to "actually deployed to a real lab":
 - **Supabase Edge Function for admin invite** using the service role
   key — closes the open-signup-endpoint caveat in README, replaces
   the current `signUp`-from-the-browser path.
+- **Audit logging in the database.** Audit entries are written by the
+  app today, so a direct API call can change data without one. Postgres
+  triggers on `coc`, `sample`, `test`, `result`, `analytical_method`,
+  `method_parameter` and `users` would write the entry in the same
+  transaction as the change, and the client-side `insertAuditLog` calls
+  would be removed.
 - **Custom SMTP** for password reset and notification email — the
   Supabase default has low daily caps and frequently lands in spam.
 - **Electronic signatures** on result submission and amendments (21 CFR
@@ -236,5 +242,6 @@ to "actually deployed to a real lab":
 | 3.2 | Shipped | `CHANGELOG.md` |
 | 3.4 | Shipped | `CHANGELOG.md` |
 | 3.5 | Shipped | `CHANGELOG.md` |
+| 3.6 | Shipped | `CHANGELOG.md` |
 | 4.0 | Designed only | this file |
 | 5.0 | Designed only | this file |

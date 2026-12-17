@@ -66,9 +66,11 @@ This means:
 - New tests use latest version; existing tests use their creation-time version.
 - Method archiving is a soft delete (flag only). All historical data remains accessible.
 
-### 4. Full Audit Trail
+### 4. Audit Trail
 
-Every data modification logged with: timestamp, user ID, action (INSERT/UPDATE/DELETE), affected table, old value, new value. The audit log is append-only and cannot be edited or deleted.
+Every change made through the app is logged with: timestamp, user ID, action (INSERT/UPDATE/DELETE), affected table, old value, new value. The audit log is append-only: RLS allows no UPDATE or DELETE, and a user can only write entries under their own ID.
+
+**Known gap.** The entries are written by the app (`src/api/audit.ts`), not by the database. A signed-in user who calls the Supabase API directly, within what RLS allows, can change data without leaving an audit entry. Moving audit logging into Postgres triggers on the data tables closes this; it is listed under `ROADMAP.md` Phase 5.0.
 
 ### 5. Destructive Operation Protection
 
@@ -497,7 +499,7 @@ to live here; cross-referenced now to avoid drift.
 
 | Requirement | LIMS Implementation |
 |------------|-------------------|
-| 7.5 Technical records traceable | Full audit trail with user, timestamp, old/new values |
+| 7.5 Technical records traceable | Append-only audit trail with user, timestamp, old/new values for changes made through the app (database-level logging planned, Phase 5.0) |
 | 7.5 Corrections must not obscure original | Amendment rows preserve originals; reports show both |
 | 7.5 Records identify who performed actions | Every operation linked to authenticated user ID |
 | 7.7 Data integrity of electronic records | Append-only design; no deletion of scientific data |

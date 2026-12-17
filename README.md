@@ -1,6 +1,32 @@
-# Water Sample Monitoring System — User Manual
+# Water Sample Monitoring System
 
-A Laboratory Information Management System (LIMS) for water-quality analysis.
+A laboratory information management system (LIMS) for a water-quality lab.
+It tracks each sample from chain of custody to the final report.
+
+**Live demo:** https://water-sample-monitoring.vercel.app
+(synthetic data, reset every night; demo accounts are on the login screen)
+
+**Stack:** React 19, TypeScript, Vite, Tailwind, Supabase (Postgres, Auth,
+Row Level Security, Realtime, pg_cron)
+
+**If you are reviewing the code, start here:**
+
+- Access rules are enforced in Postgres with RLS policies and triggers, not
+  only in the UI. See `db/10_harden_auth.sql` and the Phase 3.6 entry in
+  `CHANGELOG.md`.
+- Two layers of concurrency control: an input claim lock with a heartbeat
+  (`db/04_claim_lock.sql`), and optimistic version checks plus a trigger that
+  locks finalized COCs (`db/05_optimistic_concurrency.sql`).
+- Scientific data is append-only. Corrections are stored as amendments, and
+  methods are versioned so old results keep the guideline they were tested
+  against. See `DATA_INTEGRITY.md`.
+
+The rest of this file is the user manual.
+
+---
+
+## User Manual
+
 For project-level navigation: `CHANGELOG.md` (shipped phases),
 `ROADMAP.md` (planned + out-of-scope), `SETUP.md` (install steps),
 `DATA_INTEGRITY.md` (compliance + design rationale), `db/README.md`
@@ -38,7 +64,7 @@ LIMS is an information management system for water quality analysis laboratories
 - Report generation with multi-format export (CSV / Excel / PDF)
 - Amendment tracking — original values are never overwritten
 - Versioned method management — changes never affect historical data
-- Full audit trail of every data modification
+- Append-only audit trail of the changes made through the app
 
 ---
 
@@ -499,6 +525,6 @@ Key principles:
 - Amendments preserve the original value and record who changed it and when
 - Method changes create new versions; old data always uses the version it was created with
 - Guideline evaluations (pass/fail) are frozen at the time of testing
-- Every data modification is logged in a tamper-proof audit trail
+- Changes made through the app are logged in an append-only audit trail (entries cannot be edited or deleted; moving the logging into database triggers is planned, see `ROADMAP.md` Phase 5.0)
 - Destructive operations require 4-digit verification codes
 - Role-based access prevents unauthorized modifications
